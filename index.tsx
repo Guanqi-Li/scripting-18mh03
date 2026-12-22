@@ -1,14 +1,14 @@
 import {
-  AVPlayerView, Button, HStack, Image, LazyVStack, Navigation,
-  NavigationStack, ProgressView, Rectangle, Script, ScrollView, Spacer,
-  Text, TextField, VStack, WebView, ZStack,
+  AVPlayerView, Button, HStack, Image, Label, LazyVStack, Navigation,
+  NavigationStack, Picker, ProgressView, Rectangle, Script, ScrollView, Spacer,
+  Tab as NativeTab, TabView, Text, TextField, VStack, WebView, ZStack,
   useEffect, useMemo, useObservable, useRef, useState,
 } from "scripting"
 import {
   Item, Kind, Section, Tab, apiCall, formatDuration,
   normalizeItem, normalizeSections, normalizeTabs, thumbUrl,
 } from "./core"
-import { decodeSiteImageAsync } from "./aes"
+import { aesCbcDecrypt, decodeSiteImageAsync, stripPkcs7Bytes } from "./aes"
 import { decryptorHtml, readerHtml } from "./reader"
 
 // Animation / Transition / withAnimation / AVPlayer / Dialog / Storage 都是运行时全局
@@ -494,6 +494,7 @@ function SectionBlock({ kind, section, cols }: {
 type ChannelConfig = {
   kind: Kind
   homePath: string
+  homeParams?: Record<string, unknown>
   cols: number
   skipFirstTab?: boolean
 }
@@ -502,7 +503,9 @@ const channelCache = new Map<string, {
 }>()
 
 function ChannelPage({ config, active }: { config: ChannelConfig; active: boolean }) {
-  const cached = channelCache.get(config.kind)
+  const cacheKey = `${config.kind}:${config.homePath}:` +
+    JSON.stringify(config.homeParams ?? {})
+  const cached = channelCache.get(cacheKey)
   const tabs = useObservable<Tab[]>(cached?.tabs ?? [])
   const tabId = useObservable(cached?.tabId ?? 0)
   const sections = useObservable<Section[]>(cached?.sections ?? [])
@@ -530,7 +533,7 @@ function ChannelPage({ config, active }: { config: ChannelConfig; active: boolea
         sections.setValue([])
       }
       page.setValue(nextPage)
-      channelCache.set(config.kind, {
+      channelCache.set(cacheKey, {
         tabs: tabs.value, sections: sections.value, items: items.value,
         tabId: tab.id, page: nextPage,
       })
@@ -546,7 +549,7 @@ function ChannelPage({ config, active }: { config: ChannelConfig; active: boolea
     loading.setValue(true)
     error.setValue("")
     try {
-      const result = await apiCall(config.homePath, {})
+      const result = await apiCall(config.homePath, config.homeParams ?? {})
       if (result.code !== 200) throw new Error(result.message || "接口返回异常")
       const normalized = normalizeTabs(result.data?.list ?? [])
       tabs.setValue(normalized)
@@ -676,23 +679,13 @@ function DramaPage({ active }: { active: boolean }) {
 
   const empty = mode.value === "discover" ? !sections.value.length : !items.value.length
   return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-    <HStack spacing={8} padding={{ vertical: 8 }}>
-      {(["discover", "list"] as const).map(value =>
-        <Button key={value} buttonStyle="plain" action={() => {
-          if (mode.value === value) return
-          animate(() => mode.setValue(value))
-          if (value === "list" && !items.value.length) void loadList()
-          if (value === "discover" && !sections.value.length) void loadDiscover()
-        }}>
-          <Text font="subheadline"
-            foregroundStyle={mode.value === value ? "white" : "primary"}
-            padding={{ horizontal: 18, vertical: 6 }}
-            background={mode.value === value ? ACCENT : "rgba(255,255,255,0.75)"}
-            clipShape="capsule">
-            {value === "discover" ? "发现" : "短剧"}
-          </Text>
-        </Button>)}
-    </HStack>
+    <Segmented value={mode.value}
+      options={[["discover", "发现"], ["list", "短剧"]] as const}
+      onPick={value => {
+        animate(() => mode.setValue(value))
+        if (value === "list" && !items.value.length) void loadList()
+        if (value === "discover" && !sections.value.length) void loadDiscover()
+      }} />
     <ScrollView frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
       <LazyVStack alignment="leading" spacing={18}
         padding={{ top: 6, leading: 12, trailing: 12, bottom: 110 }}>
@@ -761,7 +754,10 @@ function PlayerBlock({ stream, status }: { stream: string; status: string }) {
 }
 
 // ---------- 阅读器 ----------
-type ChapterEntry = { n: number; label: string; chapterId: string; txt?: string }
+type ChapterEntry = {
+  n: number; label: string; chapterId: string
+  txt?: string; content?: string
+}
 
 function saveProgress(item: Item, chapter: ChapterEntry) {
   try {
@@ -783,15 +779,24 @@ async function fetchChapterContent(item: Item, chapter: ChapterEntry):
     const result = await apiCall("/comics/chapter-detail",
       { chapter_id: chapter.chapterId, comic_id: item.id })
     if (result.code !== 200) throw new Error(result.message || "章节接口异常")
-    const imgs = (result.data?.detail?.imgs ?? []) as any[]
+    // 原站前端从 data.item（或 data 本身）读 imgs/is_pay，不是 data.detail
+    const detail = result.data?.item ?? result.data?.detail ?? result.data ?? {}
+    if (detail.is_pay != null && Number(detail.is_pay) !== 1) {
+      throw new Error("这一章需要解锁/VIP，游客看不了")
+    }
+    const imgs = (detail.imgs ?? []) as any[]
     const urls = imgs.map(entry =>
-      typeof entry === "string" ? entry : thumbUrl(entry.url ?? entry.img_url ?? entry))
+      typeof entry === "string" ? entry : thumbUrl(entry.img_url ?? entry.url ?? entry))
       .filter(Boolean)
     if (!urls.length) throw new Error("这一章没有返回图片（可能需要登录/VIP）")
     return { urls }
   }
+  // 小说：详情章节里有内联 content 就直接用（原站前端同此逻辑）
+  if (chapter.content?.trim()) return { text: chapter.content }
   if (!chapter.txt) throw new Error("这一章没有正文地址（可能需要登录/VIP）")
-  const response = await fetch(chapter.txt, {
+  const txtUrl = chapter.txt.startsWith("http")
+    ? chapter.txt : `https://xi.imkrq.com${chapter.txt}`
+  const response = await fetch(txtUrl, {
     headers: { "Referer": "https://p3.18mh03.cc/" },
   })
   if (!response.ok) throw new Error(`正文拉取失败 ${response.status}`)
@@ -800,8 +805,18 @@ async function fetchChapterContent(item: Item, chapter: ChapterEntry):
   }).data().catch(() => null)
   const text = raw?.toRawString("utf-8") ?? raw?.toDecodedString("utf8") ??
     await response.text()
-  if (/^[A-Za-z0-9+/=\s]+$/.test(text.trim()) && text.trim().length > 100) {
-    throw new Error("正文是加密的，当前解不开（可能需要登录/VIP）")
+  const compact = text.trim().replace(/\s/g, "")
+  if (/^[A-Za-z0-9+/=]+$/.test(compact) && compact.length > 100) {
+    // txt 是 Base64(AES-128-CBC 密文)，密钥/IV 与站点 CBC 图片同一套（见 aes.ts）
+    const binary = atob(compact)
+    const cipher = Uint8Array.from(binary, char => char.charCodeAt(0))
+    const plain = stripPkcs7Bytes(aesCbcDecrypt(
+      cipher, "f5d965df75336270", "97b60394abc2fbe1"))
+    const decoded = new TextDecoder().decode(plain)
+    if (!decoded.trim() || decoded.includes("\uFFFD")) {
+      throw new Error("正文解密失败（可能需要登录/VIP）")
+    }
+    return { text: decoded }
   }
   return { text }
 }
@@ -898,8 +913,13 @@ async function loadDetail(item: Item): Promise<DetailData> {
       chapters: chapterList.map((entry, index) => ({
         n: Number(entry.chapter) || index + 1,
         label: String(entry.name ?? `第${index + 1}章`),
-        chapterId: String(entry.chapter_id ?? entry.id),
+        // 漫画 chapter-detail 的 chapter_id 传的是章节 id（原站前端同此），
+        // 不是 chapter_id 字段；小说用 chapter_id 字段
+        chapterId: String(item.kind === "comic"
+          ? entry.id ?? entry.chapter_id
+          : entry.chapter_id ?? entry.id),
         txt: entry.txt ? String(entry.txt) : undefined,
+        content: entry.content ? String(entry.content) : undefined,
       })),
     }
   }
@@ -1265,73 +1285,92 @@ function SearchView() {
   </NavigationStack>
 }
 
+
+// 原生分段控件（短切换）
+function Segmented<T extends string>({ value, options, onPick }: {
+  value: T; options: readonly (readonly [T, string])[]; onPick: (v: T) => void
+}) {
+  return <Picker title="" value={value} pickerStyle="segmented"
+    onChanged={(next: T) => { if (next !== value) onPick(next) }}
+    padding={{ horizontal: 16, vertical: 8 }}>
+    {options.map(([v, label]) => <Text key={v} tag={v}>{label}</Text>)}
+  </Picker>
+}
+
 // ---------- 二次元页（漫画/动漫/COS&写真） ----------
 function AcgPage({ active }: { active: boolean }) {
   const sub = useObservable<"comic" | "anime" | "picture">("comic")
-  const animeItems = useObservable<Item[]>([])
-  const animePage = useObservable(1)
-  const animeLoading = useObservable(false)
-  const animeError = useObservable("")
-
-  async function loadAnime(nextPage = 1, append = false) {
-    if (animeLoading.value) return
-    animeLoading.setValue(true)
-    animeError.setValue("")
-    try {
-      const result = await apiCall("/search/mv", { keyword: "动漫", page: nextPage })
-      if (result.code !== 200) throw new Error(result.message || "接口返回异常")
-      const list = ((result.data?.list ?? []) as any[])
-        .map(raw => normalizeItem("video", raw))
-      animeItems.setValue(append ? [...animeItems.value, ...list] : list)
-      animePage.setValue(nextPage)
-    } catch (caught) {
-      animeError.setValue(errorText(caught))
-    } finally {
-      animeLoading.setValue(false)
-    }
-  }
-
   return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-    <HStack spacing={8} padding={{ vertical: 8 }}>
-      {([["comic", "漫画"], ["anime", "动漫"], ["picture", "COS&写真"]] as const)
-        .map(([value, label]) =>
-          <Button key={value} buttonStyle="plain" action={() => {
-            if (sub.value === value) return
-            animate(() => sub.setValue(value))
-            if (value === "anime" && !animeItems.value.length) void loadAnime()
-          }}>
-            <Text font="subheadline"
-              foregroundStyle={sub.value === value ? "white" : "primary"}
-              padding={{ horizontal: 16, vertical: 6 }}
-              background={sub.value === value ? ACCENT : "rgba(255,255,255,0.75)"}
-              clipShape="capsule">
-              {label}
-            </Text>
-          </Button>)}
-    </HStack>
+    <Segmented value={sub.value}
+      options={[["comic", "漫画"], ["anime", "动漫"], ["picture", "COS&写真"]] as const}
+      onPick={value => animate(() => sub.setValue(value))} />
     {sub.value === "comic"
       ? <ChannelPage active={active}
           config={{ kind: "comic", homePath: "/comics/home", cols: 3 }} />
       : sub.value === "picture"
         ? <ChannelPage active={active}
             config={{ kind: "picture", homePath: "/pictures/home", cols: 3 }} />
-        : <ScrollView frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-            <LazyVStack alignment="leading" spacing={14}
-              padding={{ top: 6, leading: 12, trailing: 12, bottom: 110 }}>
-              <StateView loading={animeLoading.value} error={animeError.value}
-                empty={!animeItems.value.length} onRetry={() => void loadAnime()} />
-              <GridRows items={animeItems.value} cols={2}
-                onOpen={item => openDetailHandler?.(item)} />
-              {animeItems.value.length
-                ? <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }}
-                    action={() => void loadAnime(animePage.value + 1, true)}>
-                    <Text font="footnote" foregroundStyle={ACCENT} padding={10}>
-                      {animeLoading.value ? "加载中…" : "加载更多"}
-                    </Text>
-                  </Button>
-                : null}
-            </LazyVStack>
-          </ScrollView>}
+        : <ChannelPage active={active}
+            config={{ kind: "video", homePath: "/videos/home",
+              homeParams: { is_dm: 1 }, cols: 2 }} />}
+  </VStack>
+}
+
+// ---------- 视频页（视频/抖阴切换） ----------
+function VideoPage({ active }: { active: boolean }) {
+  const sub = useObservable<"video" | "douyin">("video")
+  const dyItems = useObservable<Item[]>([])
+  const dyPage = useObservable(1)
+  const dyLoading = useObservable(false)
+  const dyError = useObservable("")
+
+  async function loadDouyin(nextPage = 1, append = false) {
+    if (dyLoading.value) return
+    dyLoading.setValue(true)
+    dyError.setValue("")
+    try {
+      const result = await apiCall("/videos/library-list",
+        { page: nextPage, limit: 20, type: "douyin" })
+      if (result.code !== 200) throw new Error(result.message || "接口返回异常")
+      const list = ((result.data?.list ?? []) as any[])
+        .map(raw => normalizeItem("video", raw))
+      dyItems.setValue(append ? [...dyItems.value, ...list] : list)
+      dyPage.setValue(nextPage)
+    } catch (caught) {
+      dyError.setValue(errorText(caught))
+    } finally {
+      dyLoading.setValue(false)
+    }
+  }
+
+  return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+    <Segmented value={sub.value}
+      options={[["video", "视频"], ["douyin", "抖阴"]] as const}
+      onPick={value => {
+        animate(() => sub.setValue(value))
+        if (value === "douyin" && !dyItems.value.length) void loadDouyin()
+      }} />
+    {sub.value === "video"
+      ? <ChannelPage active={active}
+          config={{ kind: "video", homePath: "/videos/home",
+            homeParams: { is_dm: 0 }, cols: 2 }} />
+      : <ScrollView frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+          <LazyVStack alignment="leading" spacing={14}
+            padding={{ top: 6, leading: 12, trailing: 12, bottom: 110 }}>
+            <StateView loading={dyLoading.value} error={dyError.value}
+              empty={!dyItems.value.length} onRetry={() => void loadDouyin()} />
+            <GridRows items={dyItems.value} cols={2}
+              onOpen={item => openDetailHandler?.(item)} />
+            {dyItems.value.length
+              ? <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }}
+                  action={() => void loadDouyin(dyPage.value + 1, true)}>
+                  <Text font="footnote" foregroundStyle={ACCENT} padding={10}>
+                    {dyLoading.value ? "加载中…" : "加载更多"}
+                  </Text>
+                </Button>
+              : null}
+          </LazyVStack>
+        </ScrollView>}
   </VStack>
 }
 
@@ -1344,17 +1383,61 @@ const ROOT_TABS: { key: RootTab; title: string; icon: string }[] = [
   { key: "video", title: "视频", icon: "play.rectangle.fill" },
 ]
 
-function RootView() {
+function TabPage({ title, active, notice, onSettings, children }: {
+  title: string; active: boolean; notice: string
+  onSettings: () => void; children: any
+}) {
   const dismiss = Navigation.useDismiss()
-  const selection = useObservable<RootTab>("acg")
-  const dragIndex = useObservable<number | null>(null)
   const detailItem = useObservable<Item | null>(null)
+  useEffect(() => {
+    if (active) openDetailHandler = item => detailItem.setValue(item)
+  }, [active])
+  return <NavigationStack>
+    <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+      background={PINK_BG} navigationContainerBackground={PINK_BG}
+      navigationTitle={title}
+      navigationBarTitleDisplayMode="inline"
+      navigationDestination={{
+        isPresented: detailItem.value != null,
+        onChanged: (value: boolean) => { if (!value) detailItem.setValue(null) },
+        content: detailItem.value
+          ? <DetailView key={`${detailItem.value.kind}/${detailItem.value.id}`}
+              initial={detailItem.value} />
+          : <Text>加载中…</Text>,
+      }}
+      toolbar={{
+        cancellationAction: <Button title="退出" action={() => dismiss()} />,
+        primaryAction: <HStack spacing={16}>
+          <Button accessibilityLabel="设置" buttonStyle="plain"
+            action={onSettings}>
+            <Image systemName="gearshape" />
+          </Button>
+          <Button accessibilityLabel="搜索" buttonStyle="plain" action={() => {
+            void Navigation.present({
+              element: <SearchView />,
+              modalPresentationStyle: "fullScreen",
+            })
+          }}>
+            <Image systemName="magnifyingglass" />
+          </Button>
+        </HStack>,
+      }}>
+      {notice
+        ? <Text font="caption" foregroundStyle="secondaryLabel"
+            padding={{ horizontal: 12, vertical: 6 }}>{notice}</Text>
+        : null}
+      {children}
+    </VStack>
+  </NavigationStack>
+}
+
+function RootView() {
+  const selection = useObservable<number>(0)
   const notice = useObservable("")
-  openDetailHandler = item => detailItem.setValue(item)
 
   async function openSettings() {
     const choice = await Dialog.actionSheet({
-      title: "设置 · 版本 1.0.0",
+      title: "设置 · 版本 1.0.1",
       actions: [{ label: "清理图片缓存", destructive: true }],
     })
     if (choice === 0) {
@@ -1364,105 +1447,24 @@ function RootView() {
     }
   }
 
-  const activeIndex = Math.max(0, ROOT_TABS.findIndex(tab => tab.key === selection.value))
-  const shownIndex = dragIndex.value ?? activeIndex
-  const barWidth = screenWidth() - 32
-  const cellWidth = barWidth / ROOT_TABS.length
-  function pickBar(index: number) {
-    animate(() => selection.setValue(ROOT_TABS[index].key))
-  }
-
-  const page = selection.value === "acg"
-    ? <AcgPage active />
-    : selection.value === "novel"
-      ? <ChannelPage active
-          config={{ kind: "novel", homePath: "/novels/home", cols: 3 }} />
-      : selection.value === "drama"
-        ? <DramaPage active />
-        : <ChannelPage active
-            config={{ kind: "video", homePath: "/videos/home", cols: 2 }} />
-
-  return <ZStack alignment="bottom"
-    frame={{ width: screenWidth(), maxHeight: "infinity" }}>
-    <NavigationStack>
-      <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
-        background={PINK_BG} navigationContainerBackground={PINK_BG}
-        navigationTitle={ROOT_TABS[activeIndex].title}
-        navigationBarTitleDisplayMode="inline"
-        navigationDestination={{
-          isPresented: detailItem.value != null,
-          onChanged: (value: boolean) => { if (!value) detailItem.setValue(null) },
-          content: detailItem.value
-            ? <DetailView key={`${detailItem.value.kind}/${detailItem.value.id}`}
-                initial={detailItem.value} />
-            : <Text>加载中…</Text>,
-        }}
-        toolbar={{
-          cancellationAction: <Button title="退出" action={() => dismiss()} />,
-          primaryAction: <HStack spacing={16}>
-            <Button accessibilityLabel="设置" buttonStyle="plain"
-              action={() => void openSettings()}>
-              <Image systemName="gearshape" />
-            </Button>
-            <Button accessibilityLabel="搜索" buttonStyle="plain" action={() => {
-              void Navigation.present({
-                element: <SearchView />,
-                modalPresentationStyle: "fullScreen",
-              })
-            }}>
-              <Image systemName="magnifyingglass" />
-            </Button>
-          </HStack>,
-        }}>
-        <DecryptorHost /><DecryptorHost />
-        {notice.value
-          ? <Text font="caption" foregroundStyle="secondaryLabel"
-              padding={{ horizontal: 12, vertical: 6 }}>{notice.value}</Text>
-          : null}
-        {page}
-      </VStack>
-    </NavigationStack>
-    {detailItem.value ? null : <ZStack alignment="leading"
-      frame={{ width: barWidth, height: 56 }}
-      padding={{ bottom: 8 }}
-      background="rgba(255,255,255,0.88)" clipShape="capsule"
-      shadow={{ color: "rgba(0,0,0,0.14)", radius: 14, x: 0, y: 5 }}
-      onTapGesture={() => {}}
-      onDragGesture={{
-        minDistance: 0,
-        onChanged: (details: { location: { x: number } }) => {
-          const index = Math.min(ROOT_TABS.length - 1,
-            Math.max(0, Math.floor(details.location.x / cellWidth)))
-          dragIndex.setValue(index)
-        },
-        onEnded: (details: { location: { x: number } }) => {
-          const index = Math.min(ROOT_TABS.length - 1,
-            Math.max(0, Math.floor(details.location.x / cellWidth)))
-          dragIndex.setValue(null)
-          pickBar(index)
-        },
-      }}>
-      <Rectangle fill={ACCENT} opacity={0.16}
-        frame={{ width: cellWidth - 8, height: 46 }}
-        clipShape="capsule"
-        offset={{ x: shownIndex * cellWidth + 4, y: 0 }}
-        animation={{ animation: easeOut(0.18), value: shownIndex }} />
-      <HStack spacing={0} frame={{ width: barWidth, height: 56 }}>
-        {ROOT_TABS.map((tab, index) =>
-          <Button key={tab.key} buttonStyle="plain"
-            frame={{ width: cellWidth, height: 56 }}
-            action={() => pickBar(index)}>
-            <VStack spacing={2} frame={{ width: cellWidth, height: 56 }}>
-              <Image systemName={tab.icon} font="body"
-                foregroundStyle={shownIndex === index ? ACCENT : "secondaryLabel"} />
-              <Text font={11}
-                foregroundStyle={shownIndex === index ? ACCENT : "secondaryLabel"}>
-                {tab.title}
-              </Text>
-            </VStack>
-          </Button>)}
-      </HStack>
-    </ZStack>}
+  const pages = [
+    <AcgPage active={selection.value === 0} />,
+    <ChannelPage active={selection.value === 1}
+      config={{ kind: "novel", homePath: "/novels/home", cols: 3 }} />,
+    <DramaPage active={selection.value === 2} />,
+    <VideoPage active={selection.value === 3} />,
+  ]
+  return <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+    <DecryptorHost /><DecryptorHost />
+    <TabView selection={selection}>
+      {ROOT_TABS.map((tab, index) =>
+        <NativeTab key={tab.key} title={tab.title} systemImage={tab.icon} value={index}>
+          <TabPage title={tab.title} active={selection.value === index}
+            notice={notice.value} onSettings={() => void openSettings()}>
+            {pages[index]}
+          </TabPage>
+        </NativeTab>)}
+    </TabView>
   </ZStack>
 }
 
