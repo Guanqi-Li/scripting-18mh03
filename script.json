@@ -1,0 +1,16 @@
+{
+  "color": "#F43F6E",
+  "description": "Preview p3.18mh03.cc comics, novels, short dramas and videos in a flat native layout.",
+  "entry": "index.tsx",
+  "icon": "book.fill",
+  "localizedDescriptions": {
+    "zh": "按原站布局预览二次元、小说、短剧、视频，底部四栏、右上角搜索，不带广告、不带登录。"
+  },
+  "localizedNames": {
+    "en": "18mh03 Preview",
+    "zh": "禁漫天堂"
+  },
+  "name": "禁漫天堂",
+  "runInApp": true,
+  "version": "1.0.0"
+}
