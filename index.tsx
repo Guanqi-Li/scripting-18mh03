@@ -1009,6 +1009,7 @@ function DetailView({ initial }: { initial: Item }) {
 
   return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
       background={PINK_BG} navigationContainerBackground={PINK_BG}
+      tabBarVisibility="hidden"
       navigationTitle={kindTitle}
       navigationBarTitleDisplayMode="inline"
       navigationDestination={{
@@ -1020,6 +1021,7 @@ function DetailView({ initial }: { initial: Item }) {
               navigationTitle={chapter.value.label}
               navigationBarTitleDisplayMode="inline"
               toolbarVisibility={{ visibility: "hidden", bars: ["navigationBar"] }}
+              tabBarVisibility="hidden"
               statusBarHidden
               persistentSystemOverlays="hidden"
               ignoresSafeArea>
@@ -1207,6 +1209,7 @@ function SearchView() {
   return <NavigationStack>
     <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
       background={PINK_BG} navigationContainerBackground={PINK_BG}
+      tabBarVisibility="hidden"
       navigationTitle="搜索"
       navigationBarTitleDisplayMode="inline"
       navigationDestination={{
@@ -1437,7 +1440,7 @@ function RootView() {
 
   async function openSettings() {
     const choice = await Dialog.actionSheet({
-      title: "设置 · 版本 1.0.1",
+      title: "设置 · 版本 1.0.2",
       actions: [{ label: "清理图片缓存", destructive: true }],
     })
     if (choice === 0) {
