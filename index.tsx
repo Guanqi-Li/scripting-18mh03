@@ -1164,8 +1164,9 @@ const SEARCH_KINDS: { kind: Kind; label: string; path: string }[] = [
   { kind: "drama", label: "短剧", path: "/dramas/search" },
   { kind: "video", label: "视频", path: "/search/mv" },
 ]
-function SearchView() {
-  const dismiss = Navigation.useDismiss()
+function SearchView({ notice, onSettings, onExit }: {
+  notice: string; onSettings: () => void; onExit: () => void
+}) {
   const keyword = useObservable("")
   const [keywordText, setKeywordText] = [keyword.value, (v: string) => keyword.setValue(v)]
   const kind = useObservable<Kind>("comic")
@@ -1206,12 +1207,9 @@ function SearchView() {
     }
   }
 
-  return <NavigationStack>
-    <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+  return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
       background={PINK_BG} navigationContainerBackground={PINK_BG}
-      tabBarVisibility="hidden"
-      navigationTitle="搜索"
-      navigationBarTitleDisplayMode="inline"
+      navigationBarVisibility="hidden"
       navigationDestination={{
         isPresented: detailItem.value != null,
         onChanged: (value: boolean) => { if (!value) detailItem.setValue(null) },
@@ -1219,19 +1217,49 @@ function SearchView() {
           ? <DetailView key={`${detailItem.value.kind}/${detailItem.value.id}`}
               initial={detailItem.value} />
           : <Text>加载中…</Text>,
-      }}
-      toolbar={{
-        cancellationAction: <Button title="关闭" action={() => dismiss()} />,
       }}>
-      <HStack spacing={8} padding={{ horizontal: 12, vertical: 8 }}
-        background="rgba(255,255,255,0.85)"
-        clipShape={{ type: "rect", cornerRadius: 10 }}>
-        <Image systemName="magnifyingglass" foregroundStyle="secondaryLabel" />
+      <HStack spacing={8} padding={{ horizontal: 16, vertical: 12 }}
+        background="white" clipShape="capsule"
+        shadow={{ color: "rgba(244,63,110,0.18)", radius: 8, x: 0, y: 2 }}>
+        <Image systemName="magnifyingglass" foregroundStyle={ACCENT} />
         <TextField title="搜索" prompt="搜索漫画、小说、短剧、视频…"
           value={keywordText} onChanged={setKeywordText}
           onSubmit={() => void search(keyword.value, kind.value, 1)} />
-        <Button title="搜索" action={() => void search(keyword.value, kind.value, 1)} />
+        {keyword.value
+          ? <Button buttonStyle="plain" accessibilityLabel="清除"
+              action={() => keyword.setValue("")}>
+              <Image systemName="xmark.circle.fill" foregroundStyle="tertiaryLabel" />
+            </Button>
+          : null}
+        <Button buttonStyle="plain"
+          action={() => void search(keyword.value, kind.value, 1)}>
+          <Text font="subheadline" foregroundStyle="white"
+            padding={{ horizontal: 14, vertical: 6 }}
+            background={ACCENT} clipShape="capsule">搜索</Text>
+        </Button>
       </HStack>
+      <HStack spacing={10} padding={{ horizontal: 12, top: 10 }}>
+        <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }} action={onSettings}>
+          <HStack spacing={6} frame={{ maxWidth: "infinity" }}
+            padding={{ vertical: 10 }} background="rgba(255,255,255,0.85)"
+            clipShape={{ type: "rect", cornerRadius: 12 }}>
+            <Image systemName="gearshape" foregroundStyle={ACCENT} />
+            <Text font="subheadline">设置 · 版本 1.0.4</Text>
+          </HStack>
+        </Button>
+        <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }} action={onExit}>
+          <HStack spacing={6} frame={{ maxWidth: "infinity" }}
+            padding={{ vertical: 10 }} background="rgba(255,255,255,0.85)"
+            clipShape={{ type: "rect", cornerRadius: 12 }}>
+            <Image systemName="xmark.circle" foregroundStyle={ACCENT} />
+            <Text font="subheadline">退出脚本</Text>
+          </HStack>
+        </Button>
+      </HStack>
+      {notice
+        ? <Text font="caption" foregroundStyle="secondaryLabel"
+            padding={{ horizontal: 12, top: 6 }}>{notice}</Text>
+        : null}
       <HStack spacing={8} padding={{ horizontal: 12, vertical: 8 }}>
         {SEARCH_KINDS.map(entry =>
           <Button key={entry.kind} buttonStyle="plain" action={() => {
@@ -1253,8 +1281,9 @@ function SearchView() {
           {!searched.value && history.value.length
             ? <VStack alignment="leading" spacing={10}>
                 <Text font="headline">搜索历史</Text>
-                <HStack spacing={8}>
-                  {history.value.slice(0, 6).map(word =>
+                {[0, 4, 8].map(start =>
+                <HStack key={start} spacing={8}>
+                  {history.value.slice(start, start + 4).map(word =>
                     <Button key={word} buttonStyle="plain" action={() => {
                       keyword.setValue(word)
                       void search(word, kind.value, 1)
@@ -1264,7 +1293,7 @@ function SearchView() {
                         {word}
                       </Text>
                     </Button>)}
-                </HStack>
+                </HStack>)}
               </VStack>
             : null}
           <StateView loading={loading.value} error={error.value}
@@ -1285,8 +1314,7 @@ function SearchView() {
         </LazyVStack>
       </ScrollView>
     </VStack>
-  </NavigationStack>
-}
+  }
 
 
 // 原生分段控件（短切换）
@@ -1377,20 +1405,17 @@ function VideoPage({ active }: { active: boolean }) {
   </VStack>
 }
 
-// ---------- 根界面：四栏 ----------
-type RootTab = "acg" | "novel" | "drama" | "video"
+// ---------- 根界面：五栏 ----------
+type RootTab = "acg" | "novel" | "drama" | "video" | "search"
 const ROOT_TABS: { key: RootTab; title: string; icon: string }[] = [
   { key: "acg", title: "二次元", icon: "book.fill" },
   { key: "novel", title: "小说", icon: "text.book.closed.fill" },
   { key: "drama", title: "短剧", icon: "film.fill" },
   { key: "video", title: "视频", icon: "play.rectangle.fill" },
+  { key: "search", title: "搜索", icon: "magnifyingglass" },
 ]
 
-function TabPage({ title, active, notice, onSettings, children }: {
-  title: string; active: boolean; notice: string
-  onSettings: () => void; children: any
-}) {
-  const dismiss = Navigation.useDismiss()
+function TabPage({ active, children }: { active: boolean; children: any }) {
   const detailItem = useObservable<Item | null>(null)
   useEffect(() => {
     if (active) openDetailHandler = item => detailItem.setValue(item)
@@ -1398,8 +1423,7 @@ function TabPage({ title, active, notice, onSettings, children }: {
   return <NavigationStack>
     <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
       background={PINK_BG} navigationContainerBackground={PINK_BG}
-      navigationTitle={title}
-      navigationBarTitleDisplayMode="inline"
+      navigationBarVisibility="hidden"
       navigationDestination={{
         isPresented: detailItem.value != null,
         onChanged: (value: boolean) => { if (!value) detailItem.setValue(null) },
@@ -1407,40 +1431,20 @@ function TabPage({ title, active, notice, onSettings, children }: {
           ? <DetailView key={`${detailItem.value.kind}/${detailItem.value.id}`}
               initial={detailItem.value} />
           : <Text>加载中…</Text>,
-      }}
-      toolbar={{
-        cancellationAction: <Button title="退出" action={() => dismiss()} />,
-        primaryAction: <HStack spacing={16}>
-          <Button accessibilityLabel="设置" buttonStyle="plain"
-            action={onSettings}>
-            <Image systemName="gearshape" />
-          </Button>
-          <Button accessibilityLabel="搜索" buttonStyle="plain" action={() => {
-            void Navigation.present({
-              element: <SearchView />,
-              modalPresentationStyle: "fullScreen",
-            })
-          }}>
-            <Image systemName="magnifyingglass" />
-          </Button>
-        </HStack>,
       }}>
-      {notice
-        ? <Text font="caption" foregroundStyle="secondaryLabel"
-            padding={{ horizontal: 12, vertical: 6 }}>{notice}</Text>
-        : null}
       {children}
     </VStack>
   </NavigationStack>
 }
 
 function RootView() {
+  const dismiss = Navigation.useDismiss()
   const selection = useObservable<number>(0)
   const notice = useObservable("")
 
   async function openSettings() {
     const choice = await Dialog.actionSheet({
-      title: "设置 · 版本 1.0.3",
+      title: "设置 · 版本 1.0.4",
       actions: [{ label: "清理图片缓存", destructive: true }],
     })
     if (choice === 0) {
@@ -1456,14 +1460,15 @@ function RootView() {
       config={{ kind: "novel", homePath: "/novels/home", cols: 3 }} />,
     <DramaPage active={selection.value === 2} />,
     <VideoPage active={selection.value === 3} />,
+    <SearchView notice={notice.value} onSettings={() => void openSettings()}
+      onExit={() => dismiss()} />,
   ]
   return <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
     <DecryptorHost /><DecryptorHost />
     <TabView selection={selection}>
       {ROOT_TABS.map((tab, index) =>
         <NativeTab key={tab.key} title={tab.title} systemImage={tab.icon} value={index}>
-          <TabPage title={tab.title} active={selection.value === index}
-            notice={notice.value} onSettings={() => void openSettings()}>
+          <TabPage active={selection.value === index}>
             {pages[index]}
           </TabPage>
         </NativeTab>)}

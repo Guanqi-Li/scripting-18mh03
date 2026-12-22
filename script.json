@@ -4,7 +4,7 @@
   "entry": "index.tsx",
   "icon": "book.fill",
   "localizedDescriptions": {
-    "zh": "按原站布局预览二次元、小说、短剧、视频，底部四栏、右上角搜索，不带广告、不带登录。"
+    "zh": "按原站布局预览二次元、小说、短剧、视频，底部五栏（搜索在最右），不带广告、不带登录。"
   },
   "localizedNames": {
     "en": "18mh03 Preview",
@@ -12,5 +12,5 @@
   },
   "name": "禁漫天堂",
   "runInApp": true,
-  "version": "1.0.3"
+  "version": "1.0.4"
 }
