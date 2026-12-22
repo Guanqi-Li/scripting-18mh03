@@ -1218,6 +1218,24 @@ function SearchView({ notice, onSettings, onExit }: {
               initial={detailItem.value} />
           : <Text>加载中…</Text>,
       }}>
+      <HStack spacing={10} padding={{ horizontal: 12, top: 12, bottom: 10 }}>
+        <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }} action={onSettings}>
+          <HStack spacing={6} frame={{ maxWidth: "infinity" }}
+            padding={{ vertical: 10 }} background="rgba(255,255,255,0.85)"
+            clipShape={{ type: "rect", cornerRadius: 12 }}>
+            <Image systemName="gearshape" foregroundStyle={ACCENT} />
+            <Text font="subheadline">设置 · 版本 1.0.5</Text>
+          </HStack>
+        </Button>
+        <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }} action={onExit}>
+          <HStack spacing={6} frame={{ maxWidth: "infinity" }}
+            padding={{ vertical: 10 }} background="rgba(255,255,255,0.85)"
+            clipShape={{ type: "rect", cornerRadius: 12 }}>
+            <Image systemName="xmark.circle" foregroundStyle={ACCENT} />
+            <Text font="subheadline">退出脚本</Text>
+          </HStack>
+        </Button>
+      </HStack>
       <HStack spacing={8} padding={{ horizontal: 16, vertical: 12 }}
         background="white" clipShape="capsule"
         shadow={{ color: "rgba(244,63,110,0.18)", radius: 8, x: 0, y: 2 }}>
@@ -1236,24 +1254,6 @@ function SearchView({ notice, onSettings, onExit }: {
           <Text font="subheadline" foregroundStyle="white"
             padding={{ horizontal: 14, vertical: 6 }}
             background={ACCENT} clipShape="capsule">搜索</Text>
-        </Button>
-      </HStack>
-      <HStack spacing={10} padding={{ horizontal: 12, top: 10 }}>
-        <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }} action={onSettings}>
-          <HStack spacing={6} frame={{ maxWidth: "infinity" }}
-            padding={{ vertical: 10 }} background="rgba(255,255,255,0.85)"
-            clipShape={{ type: "rect", cornerRadius: 12 }}>
-            <Image systemName="gearshape" foregroundStyle={ACCENT} />
-            <Text font="subheadline">设置 · 版本 1.0.4</Text>
-          </HStack>
-        </Button>
-        <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }} action={onExit}>
-          <HStack spacing={6} frame={{ maxWidth: "infinity" }}
-            padding={{ vertical: 10 }} background="rgba(255,255,255,0.85)"
-            clipShape={{ type: "rect", cornerRadius: 12 }}>
-            <Image systemName="xmark.circle" foregroundStyle={ACCENT} />
-            <Text font="subheadline">退出脚本</Text>
-          </HStack>
         </Button>
       </HStack>
       {notice
@@ -1444,7 +1444,7 @@ function RootView() {
 
   async function openSettings() {
     const choice = await Dialog.actionSheet({
-      title: "设置 · 版本 1.0.4",
+      title: "设置 · 版本 1.0.5",
       actions: [{ label: "清理图片缓存", destructive: true }],
     })
     if (choice === 0) {
