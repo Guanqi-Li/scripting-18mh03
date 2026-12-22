@@ -1308,12 +1308,12 @@ function AcgPage({ active }: { active: boolean }) {
       options={[["comic", "漫画"], ["anime", "动漫"], ["picture", "COS&写真"]] as const}
       onPick={value => animate(() => sub.setValue(value))} />
     {sub.value === "comic"
-      ? <ChannelPage active={active}
+      ? <ChannelPage key="comic" active={active}
           config={{ kind: "comic", homePath: "/comics/home", cols: 3 }} />
       : sub.value === "picture"
-        ? <ChannelPage active={active}
+        ? <ChannelPage key="picture" active={active}
             config={{ kind: "picture", homePath: "/pictures/home", cols: 3 }} />
-        : <ChannelPage active={active}
+        : <ChannelPage key="anime" active={active}
             config={{ kind: "video", homePath: "/videos/home",
               homeParams: { is_dm: 1 }, cols: 2 }} />}
   </VStack>
@@ -1354,10 +1354,10 @@ function VideoPage({ active }: { active: boolean }) {
         if (value === "douyin" && !dyItems.value.length) void loadDouyin()
       }} />
     {sub.value === "video"
-      ? <ChannelPage active={active}
+      ? <ChannelPage key="video" active={active}
           config={{ kind: "video", homePath: "/videos/home",
             homeParams: { is_dm: 0 }, cols: 2 }} />
-      : <ScrollView frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+      : <ScrollView key="douyin" frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
           <LazyVStack alignment="leading" spacing={14}
             padding={{ top: 6, leading: 12, trailing: 12, bottom: 110 }}>
             <StateView loading={dyLoading.value} error={dyError.value}
@@ -1440,7 +1440,7 @@ function RootView() {
 
   async function openSettings() {
     const choice = await Dialog.actionSheet({
-      title: "设置 · 版本 1.0.2",
+      title: "设置 · 版本 1.0.3",
       actions: [{ label: "清理图片缓存", destructive: true }],
     })
     if (choice === 0) {
@@ -1452,7 +1452,7 @@ function RootView() {
 
   const pages = [
     <AcgPage active={selection.value === 0} />,
-    <ChannelPage active={selection.value === 1}
+    <ChannelPage key="novel" active={selection.value === 1}
       config={{ kind: "novel", homePath: "/novels/home", cols: 3 }} />,
     <DramaPage active={selection.value === 2} />,
     <VideoPage active={selection.value === 3} />,
