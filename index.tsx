@@ -453,7 +453,7 @@ function PlayerBlock({ stream, status }: { stream: string; status: string }) {
           renderingMode="controller" showsPlaybackControls
           frame={{ maxWidth: "infinity", maxHeight: "infinity" }} />
       : <VStack spacing={8} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-          {!stream && !error ? <ProgressView progressViewStyle="circular" tint="white" /> : null}
+          {!stream && !error && !status ? <ProgressView progressViewStyle="circular" tint="white" /> : null}
           <Text foregroundStyle="white">{error || status}</Text>
         </VStack>}
   </ZStack>
@@ -514,16 +514,18 @@ function SectionPage({ sectionId, active }: { sectionId: number; active: boolean
             onOpen={item => openDetailHandler?.(item)} />
         : null}
       {hasMore
-        ? <Text font="footnote" foregroundStyle="secondaryLabel" padding={10}
-            frame={{ maxWidth: "infinity", alignment: "center" }}
-            onScrollVisibilityChange={{
-              threshold: 0.1,
-              onChanged: (visible: boolean) => {
-                if (visible) void load(page.value + 1)
-              },
-            }}>
-            {loading.value ? "加载中…" : "加载更多"}
-          </Text>
+        ? <Button buttonStyle="plain" action={() => { if (!loading.value) void load(page.value + 1) }}>
+            <Text font="footnote" foregroundStyle="secondaryLabel" padding={10}
+              frame={{ maxWidth: "infinity", alignment: "center" }}
+              onScrollVisibilityChange={{
+                threshold: 0.1,
+                onChanged: (visible: boolean) => {
+                  if (visible && !error.value) void load(page.value + 1)
+                },
+              }}>
+              {loading.value ? "加载中…" : error.value ? "加载失败，点按重试" : "加载更多"}
+            </Text>
+          </Button>
         : items.value.length
           ? <Text font="footnote" foregroundStyle="secondaryLabel" padding={10}
               frame={{ maxWidth: "infinity", alignment: "center" }}>
@@ -669,6 +671,7 @@ function SearchView() {
   const loading = useObservable(false)
   const error = useObservable("")
   const searched = useObservable(false)
+  const activeKeyword = useObservable("")
   const history = useObservable<string[]>([])
   const detailItem = useObservable<Item | null>(null)
 
@@ -680,6 +683,7 @@ function SearchView() {
     const clean = word.trim()
     if (!clean || loading.value) return
     hideKeyboard()
+    if (nextPage === 1) activeKeyword.setValue(clean)
     loading.setValue(true)
     error.setValue("")
     searched.setValue(true)
@@ -690,9 +694,11 @@ function SearchView() {
       items.setValue(nextPage > 1 ? [...items.value, ...list] : list)
       page.setValue(nextPage)
       total.setValue(Number(result.data?.total_count) || items.value.length)
-      const nextHistory = [clean, ...history.value.filter(entry => entry !== clean)].slice(0, 12)
-      history.setValue(nextHistory)
-      try { Storage.set(HISTORY_KEY, nextHistory) } catch { /* ignore */ }
+      if (nextPage === 1) {
+        const nextHistory = [clean, ...history.value.filter(entry => entry !== clean)].slice(0, 12)
+        history.setValue(nextHistory)
+        try { Storage.set(HISTORY_KEY, nextHistory) } catch { /* ignore */ }
+      }
     } catch (caught) {
       error.setValue(errorText(caught))
     } finally {
@@ -759,22 +765,25 @@ function SearchView() {
             : null}
           <StateView loading={loading.value} error={error.value}
             empty={searched.value && !items.value.length}
-            onRetry={() => void search(keyword.value, 1)} />
+            onRetry={() => void search(activeKeyword.value || keyword.value, 1)} />
           {items.value.length
             ? <GridRows items={items.value} cols={3}
                 onOpen={item => detailItem.setValue(item)} />
             : null}
           {hasMore
-            ? <Text font="footnote" foregroundStyle="secondaryLabel" padding={10}
-                frame={{ maxWidth: "infinity", alignment: "center" }}
-                onScrollVisibilityChange={{
-                  threshold: 0.1,
-                  onChanged: (visible: boolean) => {
-                    if (visible) void search(keyword.value, page.value + 1)
-                  },
-                }}>
-                {loading.value ? "加载中…" : "加载更多"}
-              </Text>
+            ? <Button buttonStyle="plain"
+                action={() => { if (!loading.value) void search(activeKeyword.value, page.value + 1) }}>
+                <Text font="footnote" foregroundStyle="secondaryLabel" padding={10}
+                  frame={{ maxWidth: "infinity", alignment: "center" }}
+                  onScrollVisibilityChange={{
+                    threshold: 0.1,
+                    onChanged: (visible: boolean) => {
+                      if (visible && !error.value) void search(activeKeyword.value, page.value + 1)
+                    },
+                  }}>
+                  {loading.value ? "加载中…" : error.value ? "加载失败，点按重试" : "加载更多"}
+                </Text>
+              </Button>
             : null}
         </LazyVStack>
       </ScrollView>
@@ -835,7 +844,7 @@ function RootView() {
 
   async function openSettings() {
     const choice = await Dialog.actionSheet({
-      title: "设置 · 版本 2.0.0",
+      title: "设置 · 版本 2.0.1",
       actions: [{ label: "清理图片缓存", destructive: true }],
     })
     if (choice === 0) {
