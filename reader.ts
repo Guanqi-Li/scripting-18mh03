@@ -19,7 +19,9 @@ html,body{margin:0;padding:0;scrollbar-width:none;background:#fff;color:#222;fon
 .page.done .st{display:none}
 .text{padding:calc(env(safe-area-inset-top) + 14px) 20px 8px;font-size:18px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
 .text h2{font-size:20px;margin:0 0 14px}
-.text p{margin:0 0 10px;text-indent:2em;text-align:justify;text-justify:inter-ideograph}
+.text p{margin:0 0 10px;text-indent:2em;text-align:justify;text-justify:inter-ideograph;white-space:normal}
+.text p.cont{text-indent:0}
+#pages.paged .text p:last-child{margin-bottom:0}
 .spin{width:26px;height:26px;border:3px solid #ddd;border-top-color:#e93d82;border-radius:50%;animation:r .8s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}
 button{font:inherit;border:0;background:none;color:inherit}
@@ -140,33 +142,46 @@ function fail(wrap,msg){var st=wrap.querySelector('.st');
 function appendChapter(idx,urls,text){
  var pages=$('pages');
  if(DATA.kind==='novel'){
-  var paras=(text||'').split(/\\n\\n+/).filter(function(p){return p.trim()});
+  // 本站正文是单换行分段（实拉确认：无空行、段首无空格、无标签）；
+  // 兼容内联 content 可能带的 <br>/<p>/&nbsp; 和段首全角空格，统一规范化后按行切段
+  var clean=(text||'').replace(/\\r\\n?/g,'\\n')
+   .replace(/<br\\s*\\/?>/gi,'\\n').replace(/<\\/p\\s*>/gi,'\\n')
+   .replace(/<[^>]+>/g,'')
+   .replace(/&nbsp;/gi,' ').replace(/&amp;/gi,'&')
+   .replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/&quot;/gi,'"');
+  var paras=clean.split(/\\n+/).map(function(p){
+   return p.replace(/^[\\s\u3000\u00a0]+/,'').replace(/[\\s\u3000\u00a0]+$/,'')
+  }).filter(function(p){return p});
   function norm(s){return s.replace(/\\s+/g,'').replace(/^第[0-9一二三四五六七八九十百千]+[章话回节]/,'').replace(/^[0-9一二三四五六七八九十百千]+[、.．:：]/,'')}
   if(paras.length&&norm(paras[0])&&norm(paras[0])===norm(chapters[idx].label))paras.shift();
   function makePage(withTitle){
    var d=document.createElement('div');d.className='text';d.dataset.chapter=idx;
    if(withTitle){var h=document.createElement('h2');h.textContent=chapters[idx].label;d.appendChild(h)}
    pages.appendChild(d);return d}
-  function addPara(page,text){
-   var p=document.createElement('p');p.textContent=text;page.appendChild(p);return p}
+  function addPara(page,text,cont){
+   var p=document.createElement('p');p.textContent=text;
+   if(cont)p.className='cont';
+   page.appendChild(p);return p}
   if(mode==='paged'){
    // 实测分页：逐段塞进页面，超出页高就换下一页，上下留白每页一致
    var page=makePage(true);
    paras.forEach(function(para){
-    var rest=para;
+    var rest=para,cont=false;
     while(rest){
-     var p=addPara(page,rest);
+     var p=addPara(page,rest,cont);
      if(page.scrollHeight<=page.clientHeight)break;
      page.removeChild(p);
-     if(page.querySelectorAll('p').length===0){
-      // 单段比一页还长：按行高估算切开
-      var lines=Math.max(1,Math.floor((page.clientHeight-40)/30));
-      var perLine=Math.max(10,Math.floor((window.innerWidth-40)/18));
-      var cut=lines*perLine;
-      addPara(page,rest.slice(0,cut));
-      rest=rest.slice(cut);
-      page=makePage(false);
+     // 段落放不下整段时实测二分拆开填满本页（续段不缩进），
+     // 本页只剩一两行空间时才整段搬到下一页，避免页底大块空白
+     var lo=1,hi=rest.length,fit=0,probe=addPara(page,'',cont);
+     while(lo<=hi){var mid=(lo+hi)>>1;probe.textContent=rest.slice(0,mid);
+      if(page.scrollHeight<=page.clientHeight){fit=mid;lo=mid+1}else hi=mid-1}
+     if(fit>=38||page.querySelectorAll('p').length===1){
+      probe.textContent=rest.slice(0,Math.max(fit,1));
+      rest=rest.slice(Math.max(fit,1));
+      page=makePage(false);cont=true;
      }else{
+      page.removeChild(probe);
       page=makePage(false);
      }
     }

@@ -1224,7 +1224,7 @@ function SearchView({ notice, onSettings, onExit }: {
             padding={{ vertical: 10 }} background="rgba(255,255,255,0.85)"
             clipShape={{ type: "rect", cornerRadius: 12 }}>
             <Image systemName="gearshape" foregroundStyle={ACCENT} />
-            <Text font="subheadline">设置 · 版本 1.0.5</Text>
+            <Text font="subheadline">设置 · 版本 1.0.6</Text>
           </HStack>
         </Button>
         <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }} action={onExit}>
@@ -1444,7 +1444,7 @@ function RootView() {
 
   async function openSettings() {
     const choice = await Dialog.actionSheet({
-      title: "设置 · 版本 1.0.5",
+      title: "设置 · 版本 1.0.6",
       actions: [{ label: "清理图片缓存", destructive: true }],
     })
     if (choice === 0) {
