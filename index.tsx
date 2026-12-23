@@ -1,17 +1,13 @@
 import {
-  AVPlayerView, Button, HStack, Image, Label, LazyVStack, Navigation,
-  NavigationStack, Picker, ProgressView, Rectangle, Script, ScrollView, Spacer,
+  AVPlayerView, Button, HStack, Image, LazyVStack, Navigation,
+  NavigationStack, ProgressView, Rectangle, Script, ScrollView, Spacer,
   Tab as NativeTab, TabView, Text, TextField, VStack, WebView, ZStack,
   useEffect, useMemo, useObservable, useRef, useState,
 } from "scripting"
-import {
-  Item, Kind, Section, Tab, apiCall, formatDuration,
-  normalizeItem, normalizeSections, normalizeTabs, thumbUrl,
-} from "./core"
-import { aesCbcDecrypt, decodeSiteImageAsync, stripPkcs7Bytes } from "./aes"
-import { decryptorHtml, readerHtml } from "./reader"
+import { Item, apiCall, normalizeItem, thumbUrl } from "./core"
+import { decodeSiteImageAsync } from "./aes"
+import { decryptorHtml } from "./decryptor"
 
-// Animation / Transition / withAnimation / AVPlayer / Dialog / Storage 都是运行时全局
 type Anim = unknown
 type ThumbImage = { width: number; height: number }
 const runtime = globalThis as {
@@ -57,7 +53,6 @@ const screenWidth = () => runtime.Device?.screen.width ?? 390
 const ACCENT = "#f43f6e"
 const PINK_BG = "#fff0f4"
 const HISTORY_KEY = "18mh03.searchHistory.v1"
-const PROGRESS_KEY = "18mh03.progress.v1"
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "加载失败，检查网络后重试"
 
@@ -67,7 +62,7 @@ function hideKeyboard() {
   } catch { /* ignore */ }
 }
 
-// ---------- 图片：下载 -> 解密（隐藏网页优先）-> 落盘缓存 -> 显示 ----------
+
 type LoadedImage = { path: string; width: number; height: number; image?: ThumbImage }
 const imageCache = new Map<string, LoadedImage>()
 const imageInflight = new Map<string, Promise<LoadedImage | null>>()
@@ -338,14 +333,12 @@ function RemoteImage({ url, height, fill }: { url: string; height: number; fill?
         clipShape={{ type: "rect", cornerRadius: 8 }} />
 }
 
-// ---------- 卡片 ----------
+
 function Card({ item, width, onOpen }: {
   item: Item; width: number; onOpen: (item: Item) => void
 }) {
   const pressed = useObservable(false)
-  const isVideo = item.kind === "video"
-  const coverH = isVideo ? Math.round(width * 9 / 16) : Math.round(width * 4 / 3)
-  const duration = isVideo ? formatDuration(item.raw.duration) : ""
+  const coverH = Math.round(width * 4 / 3)
   return <Button buttonStyle="plain" action={() => {
     pressed.setValue(true)
     setTimeout(() => { pressed.setValue(false); onOpen(item) }, 130)
@@ -371,20 +364,14 @@ function Card({ item, width, onOpen }: {
               background="rgba(244,63,110,0.75)" clipShape="capsule"
               offset={{ x: 4, y: -22 }}>{item.category}</Text>
           : null}
-        {duration
-          ? <Text font={10} foregroundStyle="white"
-              padding={{ horizontal: 6, vertical: 2 }}
-              background="rgba(0,0,0,0.55)" clipShape="capsule"
-              offset={{ x: width - 44, y: -22 }}>{duration}</Text>
-          : null}
       </ZStack>
       <Text font="footnote" lineLimit={1} foregroundStyle="primary"
         frame={{ width, alignment: "leading" }}>{item.title}</Text>
-      {item.status || item.meta
+      {item.status
         ? <Text font={11} lineLimit={1}
             foregroundStyle={item.statusPink ? ACCENT : "secondaryLabel"}
             frame={{ width, alignment: "leading" }}>
-            {item.status || item.meta}
+            {item.status}
           </Text>
         : null}
     </VStack>
@@ -399,10 +386,10 @@ function GridRows({ items, cols, onOpen }: {
   for (let i = 0; i < items.length; i += cols) rows.push(items.slice(i, i + cols))
   return <>
     {rows.map((row, index) =>
-      <HStack key={`row-${index}-${row[0].kind}/${row[0].id}`} spacing={10} alignment="top"
+      <HStack key={`row-${index}-${row[0].id}`} spacing={10} alignment="top"
         frame={{ maxWidth: "infinity", alignment: "leading" }}>
         {row.map(item =>
-          <Card key={`${item.kind}/${item.id}`} item={item} width={cardW} onOpen={onOpen} />)}
+          <Card key={item.id} item={item} width={cardW} onOpen={onOpen} />)}
       </HStack>)}
   </>
 }
@@ -431,287 +418,6 @@ function StateView({ loading, error, empty, onRetry }: {
   return null
 }
 
-let openDetailHandler: ((item: Item) => void) | null = null
-
-function SectionBlock({ kind, section, cols }: {
-  kind: Kind; section: Section; cols: number
-}) {
-  const items = useObservable<Item[]>(section.items)
-  const busy = useObservable(false)
-  const showAll = useObservable(false)
-  const visible = showAll.value ? items.value : items.value.slice(0, cols * 3)
-  async function refresh() {
-    if (busy.value || !section.randPath) return
-    busy.setValue(true)
-    try {
-      const result = await apiCall(section.randPath, section.randParams)
-      const list = result.data?.list as any[] | undefined
-      if (list?.length) items.setValue(list.map(raw => normalizeItem(kind, raw)))
-    } catch { /* keep current */ }
-    busy.setValue(false)
-  }
-  async function more() {
-    if (!section.morePath) { showAll.setValue(true); return }
-    if (showAll.value) { showAll.setValue(false); return }
-    showAll.setValue(true)
-    if (busy.value) return
-    busy.setValue(true)
-    try {
-      const result = await apiCall(section.morePath,
-        { ...section.moreParams, page: 1 })
-      const list = result.data?.list as any[] | undefined
-      if (list?.length) items.setValue(list.map(raw => normalizeItem(kind, raw)))
-    } catch { /* keep current */ }
-    busy.setValue(false)
-  }
-  return <VStack alignment="leading" spacing={10}>
-    <HStack frame={{ maxWidth: "infinity" }}>
-      <Text font="headline">{section.title}</Text>
-      <Spacer />
-      <Button buttonStyle="plain" action={() => void more()}>
-        <Text font="footnote" foregroundStyle="secondaryLabel">
-          {showAll.value ? "收起 ‹" : "更多 ›"}
-        </Text>
-      </Button>
-    </HStack>
-    <GridRows items={visible} cols={cols}
-      onOpen={item => openDetailHandler?.(item)} />
-    {section.randPath
-      ? <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }}
-          action={() => void refresh()}>
-          <Text font="footnote" foregroundStyle={ACCENT}
-            padding={{ horizontal: 28, vertical: 7 }}
-            background="rgba(0,0,0,0)"
-            clipShape={{ type: "rect", cornerRadius: 999 }}>
-            {busy.value ? "换一换…" : "↻ 换一换"}
-          </Text>
-        </Button>
-      : null}
-  </VStack>
-}
-
-// ---------- 频道页（分类标签 + 板块/列表） ----------
-type ChannelConfig = {
-  kind: Kind
-  homePath: string
-  homeParams?: Record<string, unknown>
-  cols: number
-  skipFirstTab?: boolean
-}
-const channelCache = new Map<string, {
-  tabs: Tab[]; sections: Section[]; items: Item[]; tabId: number; page: number
-}>()
-
-function ChannelPage({ config, active }: { config: ChannelConfig; active: boolean }) {
-  const cacheKey = `${config.kind}:${config.homePath}:` +
-    JSON.stringify(config.homeParams ?? {})
-  const cached = channelCache.get(cacheKey)
-  const tabs = useObservable<Tab[]>(cached?.tabs ?? [])
-  const tabId = useObservable(cached?.tabId ?? 0)
-  const sections = useObservable<Section[]>(cached?.sections ?? [])
-  const items = useObservable<Item[]>(cached?.items ?? [])
-  const page = useObservable(cached?.page ?? 1)
-  const loading = useObservable(false)
-  const error = useObservable("")
-  const started = useRef(!!cached)
-
-  async function loadTab(tab: Tab, nextPage = 1, append = false) {
-    if (loading.value) return
-    loading.setValue(true)
-    error.setValue("")
-    try {
-      const result = await apiCall(tab.apiList, { ...tab.params, page: nextPage })
-      if (result.code !== 200) throw new Error(result.message || "接口返回异常")
-      const list = (result.data?.list ?? []) as any[]
-      const isSections = list.length > 0 && Array.isArray(list[0].list)
-      if (isSections) {
-        sections.setValue(normalizeSections(config.kind, list))
-        items.setValue([])
-      } else {
-        const normalized = list.map(raw => normalizeItem(config.kind, raw))
-        items.setValue(append ? [...items.value, ...normalized] : normalized)
-        sections.setValue([])
-      }
-      page.setValue(nextPage)
-      channelCache.set(cacheKey, {
-        tabs: tabs.value, sections: sections.value, items: items.value,
-        tabId: tab.id, page: nextPage,
-      })
-    } catch (caught) {
-      error.setValue(errorText(caught))
-    } finally {
-      loading.setValue(false)
-    }
-  }
-
-  async function start() {
-    if (loading.value) return
-    loading.setValue(true)
-    error.setValue("")
-    try {
-      const result = await apiCall(config.homePath, config.homeParams ?? {})
-      if (result.code !== 200) throw new Error(result.message || "接口返回异常")
-      const normalized = normalizeTabs(result.data?.list ?? [])
-      tabs.setValue(normalized)
-      const first = normalized[0]
-      if (first) {
-        tabId.setValue(first.id)
-        loading.setValue(false)
-        await loadTab(first)
-        return
-      }
-    } catch (caught) {
-      error.setValue(errorText(caught))
-    } finally {
-      loading.setValue(false)
-    }
-  }
-
-  useEffect(() => {
-    if (active && !started.current) {
-      started.current = true
-      void start()
-    }
-  }, [active])
-
-  const currentTab = tabs.value.find(tab => tab.id === tabId.value)
-  const empty = !sections.value.length && !items.value.length
-  return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-    {tabs.value.length
-      ? <ScrollView axes="horizontal" scrollIndicator="never">
-          <HStack spacing={8} padding={{ horizontal: 12, vertical: 8 }}>
-            {tabs.value.map(tab =>
-              <Button key={tab.id} buttonStyle="plain" action={() => {
-                if (tab.id === tabId.value) return
-                animate(() => tabId.setValue(tab.id))
-                sections.setValue([])
-                items.setValue([])
-                void loadTab(tab)
-              }}>
-                <Text font="subheadline"
-                  foregroundStyle={tab.id === tabId.value ? "white" : "primary"}
-                  padding={{ horizontal: 14, vertical: 6 }}
-                  background={tab.id === tabId.value ? ACCENT : "rgba(255,255,255,0.75)"}
-                  clipShape="capsule"
-                  animation={{ animation: easeOut(0.18), value: tabId.value }}>
-                  {tab.name}
-                </Text>
-              </Button>)}
-          </HStack>
-        </ScrollView>
-      : null}
-    <ScrollView frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
-      onScrollVisibilityChange={{
-        threshold: 0.1,
-        onChanged: () => {},
-      }}>
-      <LazyVStack alignment="leading" spacing={18}
-        padding={{ top: 6, leading: 12, trailing: 12, bottom: 110 }}>
-        <StateView loading={loading.value} error={error.value} empty={empty}
-          onRetry={() => currentTab ? void loadTab(currentTab) : void start()} />
-        {sections.value.map(section =>
-          <SectionBlock key={`${tabId.value}-${section.id}`} kind={config.kind}
-            section={section} cols={config.cols} />)}
-        {items.value.length
-          ? <GridRows items={items.value} cols={config.cols}
-              onOpen={item => openDetailHandler?.(item)} />
-          : null}
-        {items.value.length && currentTab
-          ? <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }}
-              action={() => void loadTab(currentTab, page.value + 1, true)}>
-              <Text font="footnote" foregroundStyle={ACCENT} padding={10}>
-                {loading.value ? "加载中…" : "加载更多"}
-              </Text>
-            </Button>
-          : null}
-      </LazyVStack>
-    </ScrollView>
-  </VStack>
-}
-
-// ---------- 短剧页（发现板块 / 列表） ----------
-function DramaPage({ active }: { active: boolean }) {
-  const mode = useObservable<"discover" | "list">("discover")
-  const sections = useObservable<Section[]>([])
-  const items = useObservable<Item[]>([])
-  const page = useObservable(1)
-  const loading = useObservable(false)
-  const error = useObservable("")
-  const started = useRef(false)
-
-  async function loadDiscover() {
-    if (loading.value) return
-    loading.setValue(true)
-    error.setValue("")
-    try {
-      const result = await apiCall("/dramas/discover", {})
-      if (result.code !== 200) throw new Error(result.message || "接口返回异常")
-      sections.setValue(normalizeSections("drama", result.data?.sections ?? []))
-    } catch (caught) {
-      error.setValue(errorText(caught))
-    } finally {
-      loading.setValue(false)
-    }
-  }
-  async function loadList(nextPage = 1, append = false) {
-    if (loading.value) return
-    loading.setValue(true)
-    error.setValue("")
-    try {
-      const result = await apiCall("/dramas/list", { page: nextPage })
-      if (result.code !== 200) throw new Error(result.message || "接口返回异常")
-      const list = ((result.data?.list ?? []) as any[])
-        .map(raw => normalizeItem("drama", raw))
-      items.setValue(append ? [...items.value, ...list] : list)
-      page.setValue(nextPage)
-    } catch (caught) {
-      error.setValue(errorText(caught))
-    } finally {
-      loading.setValue(false)
-    }
-  }
-  useEffect(() => {
-    if (active && !started.current) {
-      started.current = true
-      void loadDiscover()
-    }
-  }, [active])
-
-  const empty = mode.value === "discover" ? !sections.value.length : !items.value.length
-  return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-    <Segmented value={mode.value}
-      options={[["discover", "发现"], ["list", "短剧"]] as const}
-      onPick={value => {
-        animate(() => mode.setValue(value))
-        if (value === "list" && !items.value.length) void loadList()
-        if (value === "discover" && !sections.value.length) void loadDiscover()
-      }} />
-    <ScrollView frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-      <LazyVStack alignment="leading" spacing={18}
-        padding={{ top: 6, leading: 12, trailing: 12, bottom: 110 }}>
-        <StateView loading={loading.value} error={error.value} empty={empty}
-          onRetry={() => mode.value === "discover" ? void loadDiscover() : void loadList()} />
-        {mode.value === "discover"
-          ? sections.value.map(section =>
-              <SectionBlock key={section.id} kind="drama" section={section} cols={3} />)
-          : <>
-              <GridRows items={items.value} cols={3}
-                onOpen={item => openDetailHandler?.(item)} />
-              {items.value.length
-                ? <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }}
-                    action={() => void loadList(page.value + 1, true)}>
-                    <Text font="footnote" foregroundStyle={ACCENT} padding={10}>
-                      {loading.value ? "加载中…" : "加载更多"}
-                    </Text>
-                  </Button>
-                : null}
-            </>}
-      </LazyVStack>
-    </ScrollView>
-  </VStack>
-}
-
-// ---------- 播放器（原生 controller，无自动播放） ----------
 function PlayerBlock({ stream, status }: { stream: string; status: string }) {
   const pipStatus = useObservable()
   const [player, setPlayer] = useState<InstanceType<NonNullable<typeof runtime.AVPlayer>> | null>(null)
@@ -753,223 +459,108 @@ function PlayerBlock({ stream, status }: { stream: string; status: string }) {
   </ZStack>
 }
 
-// ---------- 阅读器 ----------
-type ChapterEntry = {
-  n: number; label: string; chapterId: string
-  txt?: string; content?: string
-}
 
-function saveProgress(item: Item, chapter: ChapterEntry) {
-  try {
-    const all = Storage.get<Record<string, number>>(PROGRESS_KEY) ?? {}
-    all[`${item.kind}:${item.id}`] = chapter.n
-    Storage.set(PROGRESS_KEY, all)
-  } catch { /* ignore */ }
-}
-function readProgress(item: Item): number {
-  try {
-    const all = Storage.get<Record<string, number>>(PROGRESS_KEY) ?? {}
-    return all[`${item.kind}:${item.id}`] ?? 0
-  } catch { return 0 }
-}
+let openDetailHandler: ((item: Item) => void) | null = null
 
-async function fetchChapterContent(item: Item, chapter: ChapterEntry):
-  Promise<{ urls?: string[]; text?: string }> {
-  if (item.kind === "comic") {
-    const result = await apiCall("/comics/chapter-detail",
-      { chapter_id: chapter.chapterId, comic_id: item.id })
-    if (result.code !== 200) throw new Error(result.message || "章节接口异常")
-    // 原站前端从 data.item（或 data 本身）读 imgs/is_pay，不是 data.detail
-    const detail = result.data?.item ?? result.data?.detail ?? result.data ?? {}
-    if (detail.is_pay != null && Number(detail.is_pay) !== 1) {
-      throw new Error("这一章需要解锁/VIP，游客看不了")
+// ---------- 板块完整列表（原发现页「更多」） ----------
+const SECTIONS = [
+  { id: 1, title: "今日热门", icon: "flame.fill" },
+  { id: 3, title: "最近更新", icon: "clock.fill" },
+  { id: 5, title: "最多点赞", icon: "hand.thumbsup.fill" },
+  { id: 2, title: "精彩推荐", icon: "star.fill" },
+]
+
+function SectionPage({ sectionId, active }: { sectionId: number; active: boolean }) {
+  const items = useObservable<Item[]>([])
+  const page = useObservable(0)
+  const total = useObservable(0)
+  const loading = useObservable(false)
+  const error = useObservable("")
+  const started = useRef(false)
+
+  async function load(nextPage: number) {
+    if (loading.value) return
+    loading.setValue(true)
+    error.setValue("")
+    try {
+      const result = await apiCall("/dramas/section-list",
+        { section_id: sectionId, page: nextPage })
+      if (result.code !== 200) throw new Error(result.message || "接口返回异常")
+      const list = ((result.data?.list ?? []) as any[]).map(normalizeItem)
+      items.setValue(nextPage > 1 ? [...items.value, ...list] : list)
+      page.setValue(nextPage)
+      total.setValue(Number(result.data?.total_count) || items.value.length)
+    } catch (caught) {
+      error.setValue(errorText(caught))
+    } finally {
+      loading.setValue(false)
     }
-    const imgs = (detail.imgs ?? []) as any[]
-    const urls = imgs.map(entry =>
-      typeof entry === "string" ? entry : thumbUrl(entry.img_url ?? entry.url ?? entry))
-      .filter(Boolean)
-    if (!urls.length) throw new Error("这一章没有返回图片（可能需要登录/VIP）")
-    return { urls }
   }
-  // 小说：详情章节里有内联 content 就直接用（原站前端同此逻辑）
-  if (chapter.content?.trim()) return { text: chapter.content }
-  if (!chapter.txt) throw new Error("这一章没有正文地址（可能需要登录/VIP）")
-  const txtUrl = chapter.txt.startsWith("http")
-    ? chapter.txt : `https://xi.imkrq.com${chapter.txt}`
-  const response = await fetch(txtUrl, {
-    headers: { "Referer": "https://p3.18mh03.cc/" },
-  })
-  if (!response.ok) throw new Error(`正文拉取失败 ${response.status}`)
-  const raw = await (response as {
-    data(): Promise<{ toRawString(enc?: string): string | null; toDecodedString(enc?: string): string }>
-  }).data().catch(() => null)
-  const text = raw?.toRawString("utf-8") ?? raw?.toDecodedString("utf8") ??
-    await response.text()
-  const compact = text.trim().replace(/\s/g, "")
-  if (/^[A-Za-z0-9+/=]+$/.test(compact) && compact.length > 100) {
-    // txt 是 Base64(AES-128-CBC 密文)，密钥/IV 与站点 CBC 图片同一套（见 aes.ts）
-    const binary = atob(compact)
-    const cipher = Uint8Array.from(binary, char => char.charCodeAt(0))
-    const plain = stripPkcs7Bytes(aesCbcDecrypt(
-      cipher, "f5d965df75336270", "97b60394abc2fbe1"))
-    const decoded = new TextDecoder().decode(plain)
-    if (!decoded.trim() || decoded.includes("\uFFFD")) {
-      throw new Error("正文解密失败（可能需要登录/VIP）")
-    }
-    return { text: decoded }
-  }
-  return { text }
-}
-
-function WebReaderView({ item, chapters, chapter, onBack }: {
-  item: Item
-  chapters: ChapterEntry[]
-  chapter: ChapterEntry
-  onBack: () => void
-}) {
-  const controller = useMemo(() => new (globalThis as {
-    WebViewController: new () => WebController
-  }).WebViewController(), [])
   useEffect(() => {
-    let alive = true
-    void (async () => {
-      await controller.addScriptMessageHandler("reader", async (raw: unknown) => {
-        const msg = raw as { id?: string; op?: string; n?: number }
-        let result: unknown = { ok: true }
-        try {
-          if (msg.op === "chapter") {
-            const target = chapters.find(entry => entry.n === msg.n)
-            if (!target) throw new Error("章节不存在")
-            result = await fetchChapterContent(item, target)
-          } else if (msg.op === "progress") {
-            const target = chapters.find(entry => entry.n === msg.n)
-            if (target) saveProgress(item, target)
-          } else if (msg.op === "close") {
-            onBack()
-          }
-        } catch (caught) {
-          result = { error: errorText(caught) }
-        }
-        if (alive && msg.id) {
-          try {
-            await controller.evaluateJavaScript(
-              `window.__reply(${JSON.stringify(msg.id)}, ${JSON.stringify(result)}); return true`)
-          } catch { /* page gone */ }
-        }
-        return true
-      })
-      const current = Math.max(0, chapters.findIndex(entry => entry.n === chapter.n))
-      await controller.loadHTML(readerHtml({
-        title: item.title,
-        kind: item.kind,
-        chapters: chapters.map(entry => ({ n: entry.n, label: entry.label })),
-        current,
-      }), "https://p3.18mh03.cc/")
-    })()
-    return () => { alive = false; try { controller.dispose() } catch { /* ignore */ } }
-  }, [])
-  return <WebView controller={controller} background="#ffffff"
-    frame={{ maxWidth: "infinity", maxHeight: "infinity" }} />
+    if (active && !started.current) {
+      started.current = true
+      void load(1)
+    }
+  }, [active])
+
+  const hasMore = items.value.length > 0 && items.value.length < total.value
+  return <ScrollView frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
+    <LazyVStack alignment="leading" spacing={14}
+      padding={{ top: 10, leading: 12, trailing: 12, bottom: 40 }}>
+      <StateView loading={loading.value} error={error.value}
+        empty={!items.value.length} onRetry={() => void load(1)} />
+      {items.value.length
+        ? <GridRows items={items.value} cols={3}
+            onOpen={item => openDetailHandler?.(item)} />
+        : null}
+      {hasMore
+        ? <Text font="footnote" foregroundStyle="secondaryLabel" padding={10}
+            frame={{ maxWidth: "infinity", alignment: "center" }}
+            onScrollVisibilityChange={{
+              threshold: 0.1,
+              onChanged: (visible: boolean) => {
+                if (visible) void load(page.value + 1)
+              },
+            }}>
+            {loading.value ? "加载中…" : "加载更多"}
+          </Text>
+        : items.value.length
+          ? <Text font="footnote" foregroundStyle="secondaryLabel" padding={10}
+              frame={{ maxWidth: "infinity", alignment: "center" }}>
+              已经到底了
+            </Text>
+          : null}
+    </LazyVStack>
+  </ScrollView>
 }
 
-// ---------- 详情 ----------
+// ---------- 详情 / 播放 ----------
 type DetailData = {
   title: string
   cover: string
-  author: string
   description: string
-  category: string
-  chapters: ChapterEntry[]
   stream: string
   streamStatus: string
   episodes: { no: number; stream: string }[]
-  pictures: string[]
 }
 
 async function loadDetail(item: Item): Promise<DetailData> {
-  const base: DetailData = {
-    title: item.title, cover: item.cover, author: "", description: "",
-    category: item.category, chapters: [], stream: "",
-    streamStatus: "正在拉播放地址…", episodes: [], pictures: [],
-  }
-  if (item.kind === "comic" || item.kind === "novel") {
-    const path = item.kind === "comic" ? "/comics/detail" : "/novels/detail"
-    const result = await apiCall(path, { id: Number(item.id) })
-    if (result.code !== 200) throw new Error(result.message || "详情接口异常")
-    const detail = result.data?.detail ?? result.data?.item ?? {}
-    let chapterList = (result.data?.chapters ?? []) as any[]
-    if (item.kind === "comic" && !chapterList.length) {
-      const chaptersResult = await apiCall("/comics/chapters-list",
-        { comic_id: item.id, page: 1, limit: 500 })
-      chapterList = (chaptersResult.data?.list ?? []) as any[]
-    }
-    return {
-      ...base,
-      title: String(detail.name ?? item.title),
-      cover: thumbUrl(detail.thumbnail) || item.cover,
-      author: String(detail.author ?? ""),
-      description: String(detail.description ?? ""),
-      category: String(detail.category_title ?? item.category),
-      chapters: chapterList.map((entry, index) => ({
-        n: Number(entry.chapter) || index + 1,
-        label: String(entry.name ?? `第${index + 1}章`),
-        // 漫画 chapter-detail 的 chapter_id 传的是章节 id（原站前端同此），
-        // 不是 chapter_id 字段；小说用 chapter_id 字段
-        chapterId: String(item.kind === "comic"
-          ? entry.id ?? entry.chapter_id
-          : entry.chapter_id ?? entry.id),
-        txt: entry.txt ? String(entry.txt) : undefined,
-        content: entry.content ? String(entry.content) : undefined,
-      })),
-    }
-  }
-  if (item.kind === "drama") {
-    const result = await apiCall("/dramas/detail", { id: Number(item.id) })
-    if (result.code !== 200) throw new Error(result.message || "详情接口异常")
-    const subject = result.data?.subject ?? {}
-    const episodes = ((result.data?.episodes?.list ?? []) as any[]).map(entry => ({
-      no: Number(entry.no) || 0,
-      stream: String(entry.play_url?.encrypt_url ?? ""),
-    }))
-    const stream = String(result.data?.current_episode?.play_url?.encrypt_url ??
-      episodes[0]?.stream ?? "")
-    return {
-      ...base,
-      title: String(subject.title ?? item.title),
-      cover: thumbUrl(subject.image) || item.cover,
-      description: String(subject.description ?? ""),
-      stream,
-      streamStatus: stream ? "" : "拉不到播放地址（可能需要登录/VIP）",
-      episodes,
-    }
-  }
-  if (item.kind === "video") {
-    const result = await apiCall("/videos/detail", { id: Number(item.id) })
-    if (result.code !== 200) throw new Error(result.message || "详情接口异常")
-    const detail = result.data?.item ?? {}
-    const stream = String(detail.m3u8 ?? detail.full_m3u8 ??
-      detail.play_url?.encrypt_url ?? "")
-    return {
-      ...base,
-      title: String(detail.title ?? item.title),
-      cover: thumbUrl(detail.cover_thumb) || item.cover,
-      description: String(detail.description ?? ""),
-      category: String(detail.category_title ?? item.category),
-      stream,
-      streamStatus: stream ? "" : "拉不到播放地址（可能需要登录/VIP）",
-    }
-  }
-  const result = await apiCall("/pictures/detail", { id: Number(item.id) })
+  const result = await apiCall("/dramas/detail", { id: Number(item.id) })
   if (result.code !== 200) throw new Error(result.message || "详情接口异常")
-  const detail = result.data?.detail ?? result.data?.item ?? {}
-  const related = (result.data?.related ?? []) as any[]
+  const subject = result.data?.subject ?? {}
+  const episodes = ((result.data?.episodes?.list ?? []) as any[]).map(entry => ({
+    no: Number(entry.no) || 0,
+    stream: String(entry.play_url?.encrypt_url ?? ""),
+  }))
+  const stream = String(result.data?.current_episode?.play_url?.encrypt_url ??
+    episodes[0]?.stream ?? "")
   return {
-    ...base,
-    title: String(detail.title ?? detail.name ?? item.title),
-    cover: thumbUrl(detail.thumb) || item.cover,
-    description: String(detail.desc ?? ""),
-    category: String(detail.category_title ?? item.category),
-    pictures: related.map(entry => thumbUrl(entry.img_url)).filter(Boolean),
+    title: String(subject.title ?? item.title),
+    cover: thumbUrl(subject.image) || item.cover,
+    description: String(subject.description ?? ""),
+    stream,
+    streamStatus: stream ? "" : "拉不到播放地址（可能需要登录/VIP）",
+    episodes,
   }
 }
 
@@ -977,8 +568,6 @@ function DetailView({ initial }: { initial: Item }) {
   const detail = useObservable<DetailData | null>(null)
   const loading = useObservable(false)
   const error = useObservable("")
-  const chapter = useObservable<ChapterEntry | null>(null)
-  const range = useObservable(0)
   const episodeNo = useObservable(1)
   const stream = useObservable("")
 
@@ -1000,58 +589,29 @@ function DetailView({ initial }: { initial: Item }) {
   useEffect(() => { void load() }, [])
 
   const data = detail.value
-  const chapters = data?.chapters ?? []
-  const ranges = Math.ceil(chapters.length / 100)
-  const visibleChapters = chapters.slice(range.value * 100, range.value * 100 + 100)
-  const progress = readProgress(initial)
-  const progressChapter = chapters.find(entry => entry.n === progress)
-  const kindTitle = { comic: "漫画", novel: "小说", drama: "短剧", video: "视频", picture: "写真" }[initial.kind]
-
   return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
       background={PINK_BG} navigationContainerBackground={PINK_BG}
       tabBarVisibility="hidden"
-      navigationTitle={kindTitle}
-      navigationBarTitleDisplayMode="inline"
-      navigationDestination={{
-        isPresented: chapter.value != null && !!data,
-        onChanged: (value: boolean) => { if (!value) chapter.setValue(null) },
-        content: chapter.value && data
-          ? <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
-              background="white"
-              navigationTitle={chapter.value.label}
-              navigationBarTitleDisplayMode="inline"
-              toolbarVisibility={{ visibility: "hidden", bars: ["navigationBar"] }}
-              tabBarVisibility="hidden"
-              statusBarHidden
-              persistentSystemOverlays="hidden"
-              ignoresSafeArea>
-              <WebReaderView key={chapter.value.chapterId} item={initial}
-                chapters={chapters} chapter={chapter.value}
-                onBack={() => animate(() => chapter.setValue(null))} />
-            </VStack>
-          : <Text>加载中…</Text>,
-      }}>
+      navigationTitle="短剧"
+      navigationBarTitleDisplayMode="inline">
     <ScrollView frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
       <LazyVStack alignment="leading" spacing={14}
         padding={{ top: 12, leading: 12, trailing: 12, bottom: 40 }}>
         <StateView loading={loading.value} error={error.value} empty={!data}
           onRetry={() => void load()} />
         {data ? <>
-          {initial.kind === "drama" || initial.kind === "video"
-            ? <PlayerBlock key={stream.value} stream={stream.value}
-                status={data.streamStatus} />
-            : null}
+          <PlayerBlock key={stream.value} stream={stream.value}
+            status={data.streamStatus} />
           <HStack alignment="top" spacing={14}>
             <VStack frame={{ width: 108 }}>
               <RemoteImage url={data.cover} height={144} fill />
             </VStack>
             <VStack alignment="leading" spacing={6}>
               <Text font="headline">{data.title}</Text>
-              {data.author
-                ? <Text font="subheadline" foregroundStyle={ACCENT}>{data.author}</Text>
-                : null}
-              {data.category
-                ? <Text font="caption" foregroundStyle="secondaryLabel">{data.category}</Text>
+              {initial.category
+                ? <Text font="caption" foregroundStyle="secondaryLabel">
+                    {initial.category}
+                  </Text>
                 : null}
               {initial.status
                 ? <Text font="caption"
@@ -1093,85 +653,19 @@ function DetailView({ initial }: { initial: Item }) {
                   </HStack>)}
               </VStack>
             : null}
-          {chapters.length
-            ? <VStack alignment="leading" spacing={10}>
-                <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }}
-                  action={() => chapter.setValue(progressChapter ?? chapters[0])}>
-                  <Text font="headline" foregroundStyle="white"
-                    frame={{ maxWidth: "infinity", height: 46 }}
-                    background={ACCENT}
-                    clipShape={{ type: "rect", cornerRadius: 12 }}>
-                    {progressChapter
-                      ? `继续阅读 · ${progressChapter.label}`
-                      : "开始阅读"}
-                  </Text>
-                </Button>
-                <Text font="headline">目录</Text>
-                {ranges > 1
-                  ? <ScrollView axes="horizontal" scrollIndicator="never">
-                      <HStack spacing={8}>
-                        {Array.from({ length: ranges }, (_, index) =>
-                          <Button key={index} buttonStyle="plain"
-                            action={() => range.setValue(index)}>
-                            <Text font="footnote"
-                              foregroundStyle={range.value === index ? "white" : "primary"}
-                              padding={{ horizontal: 12, vertical: 6 }}
-                              background={range.value === index
-                                ? ACCENT : "rgba(255,255,255,0.8)"}
-                              clipShape="capsule">
-                              {`${index * 100 + 1}-${Math.min(chapters.length, index * 100 + 100)}`}
-                            </Text>
-                          </Button>)}
-                      </HStack>
-                    </ScrollView>
-                  : null}
-                {visibleChapters.map(entry =>
-                  <Button key={entry.chapterId} buttonStyle="plain"
-                    frame={{ maxWidth: "infinity" }}
-                    action={() => chapter.setValue(entry)}>
-                    <HStack spacing={8}
-                      padding={{ horizontal: 12, vertical: 11 }}
-                      frame={{ maxWidth: "infinity" }}
-                      background="rgba(255,255,255,0.8)"
-                      clipShape={{ type: "rect", cornerRadius: 10 }}>
-                      <Text font="subheadline" lineLimit={1}
-                        foregroundStyle={entry.n === progress ? ACCENT : "primary"}>
-                        {entry.label}
-                      </Text>
-                      <Spacer />
-                    </HStack>
-                  </Button>)}
-              </VStack>
-            : null}
-          {data.pictures.length
-            ? <VStack alignment="leading" spacing={10}>
-                <Text font="headline">图集</Text>
-                {data.pictures.map((url, index) =>
-                  <RemoteImage key={`${index}-${url}`} url={url}
-                    height={Math.round((screenWidth() - 24) * 4 / 3)} fill />)}
-              </VStack>
-            : null}
         </> : null}
       </LazyVStack>
     </ScrollView>
   </VStack>
 }
 
-// ---------- 搜索 ----------
-const SEARCH_KINDS: { kind: Kind; label: string; path: string }[] = [
-  { kind: "comic", label: "漫画", path: "/comics/search" },
-  { kind: "novel", label: "小说", path: "/novels/search" },
-  { kind: "drama", label: "短剧", path: "/dramas/search" },
-  { kind: "video", label: "视频", path: "/search/mv" },
-]
-function SearchView({ notice, onSettings, onExit }: {
-  notice: string; onSettings: () => void; onExit: () => void
-}) {
+// ---------- 搜索（只搜短剧） ----------
+function SearchView() {
+  const dismiss = Navigation.useDismiss()
   const keyword = useObservable("")
-  const [keywordText, setKeywordText] = [keyword.value, (v: string) => keyword.setValue(v)]
-  const kind = useObservable<Kind>("comic")
   const items = useObservable<Item[]>([])
-  const page = useObservable(1)
+  const page = useObservable(0)
+  const total = useObservable(0)
   const loading = useObservable(false)
   const error = useObservable("")
   const searched = useObservable(false)
@@ -1182,7 +676,7 @@ function SearchView({ notice, onSettings, onExit }: {
     try { history.setValue(Storage.get<string[]>(HISTORY_KEY) ?? []) } catch { /* ignore */ }
   }, [])
 
-  async function search(word: string, searchKind: Kind, nextPage: number) {
+  async function search(word: string, nextPage: number) {
     const clean = word.trim()
     if (!clean || loading.value) return
     hideKeyboard()
@@ -1190,13 +684,12 @@ function SearchView({ notice, onSettings, onExit }: {
     error.setValue("")
     searched.setValue(true)
     try {
-      const config = SEARCH_KINDS.find(entry => entry.kind === searchKind)!
-      const result = await apiCall(config.path, { keyword: clean, page: nextPage })
+      const result = await apiCall("/dramas/search", { keyword: clean, page: nextPage })
       if (result.code !== 200) throw new Error(result.message || "搜索接口异常")
-      const list = ((result.data?.list ?? []) as any[])
-        .map(raw => normalizeItem(searchKind, raw))
+      const list = ((result.data?.list ?? []) as any[]).map(normalizeItem)
       items.setValue(nextPage > 1 ? [...items.value, ...list] : list)
       page.setValue(nextPage)
+      total.setValue(Number(result.data?.total_count) || items.value.length)
       const nextHistory = [clean, ...history.value.filter(entry => entry !== clean)].slice(0, 12)
       history.setValue(nextHistory)
       try { Storage.set(HISTORY_KEY, nextHistory) } catch { /* ignore */ }
@@ -1207,215 +700,94 @@ function SearchView({ notice, onSettings, onExit }: {
     }
   }
 
-  return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+  const hasMore = items.value.length > 0 && items.value.length < total.value
+  return <NavigationStack>
+    <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
       background={PINK_BG} navigationContainerBackground={PINK_BG}
-      navigationBarVisibility="hidden"
+      tabBarVisibility="hidden"
+      navigationTitle="搜索"
+      navigationBarTitleDisplayMode="inline"
       navigationDestination={{
         isPresented: detailItem.value != null,
         onChanged: (value: boolean) => { if (!value) detailItem.setValue(null) },
         content: detailItem.value
-          ? <DetailView key={`${detailItem.value.kind}/${detailItem.value.id}`}
-              initial={detailItem.value} />
+          ? <DetailView key={detailItem.value.id} initial={detailItem.value} />
           : <Text>加载中…</Text>,
+      }}
+      toolbar={{
+        cancellationAction: <Button title="关闭" action={() => dismiss()} />,
       }}>
-      <HStack spacing={10} padding={{ horizontal: 12, top: 12, bottom: 10 }}>
-        <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }} action={onSettings}>
-          <HStack spacing={6} frame={{ maxWidth: "infinity" }}
-            padding={{ vertical: 10 }} background="rgba(255,255,255,0.85)"
-            clipShape={{ type: "rect", cornerRadius: 12 }}>
-            <Image systemName="gearshape" foregroundStyle={ACCENT} />
-            <Text font="subheadline">设置 · 版本 1.0.6</Text>
-          </HStack>
-        </Button>
-        <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }} action={onExit}>
-          <HStack spacing={6} frame={{ maxWidth: "infinity" }}
-            padding={{ vertical: 10 }} background="rgba(255,255,255,0.85)"
-            clipShape={{ type: "rect", cornerRadius: 12 }}>
-            <Image systemName="xmark.circle" foregroundStyle={ACCENT} />
-            <Text font="subheadline">退出脚本</Text>
-          </HStack>
-        </Button>
-      </HStack>
       <HStack spacing={8} padding={{ horizontal: 16, vertical: 12 }}
         background="white" clipShape="capsule"
         shadow={{ color: "rgba(244,63,110,0.18)", radius: 8, x: 0, y: 2 }}>
         <Image systemName="magnifyingglass" foregroundStyle={ACCENT} />
-        <TextField title="搜索" prompt="搜索漫画、小说、短剧、视频…"
-          value={keywordText} onChanged={setKeywordText}
-          onSubmit={() => void search(keyword.value, kind.value, 1)} />
+        <TextField title="搜索" prompt="搜索短剧…"
+          value={keyword.value} onChanged={v => keyword.setValue(v)}
+          onSubmit={() => void search(keyword.value, 1)} />
         {keyword.value
           ? <Button buttonStyle="plain" accessibilityLabel="清除"
               action={() => keyword.setValue("")}>
               <Image systemName="xmark.circle.fill" foregroundStyle="tertiaryLabel" />
             </Button>
           : null}
-        <Button buttonStyle="plain"
-          action={() => void search(keyword.value, kind.value, 1)}>
+        <Button buttonStyle="plain" action={() => void search(keyword.value, 1)}>
           <Text font="subheadline" foregroundStyle="white"
             padding={{ horizontal: 14, vertical: 6 }}
             background={ACCENT} clipShape="capsule">搜索</Text>
         </Button>
       </HStack>
-      {notice
-        ? <Text font="caption" foregroundStyle="secondaryLabel"
-            padding={{ horizontal: 12, top: 6 }}>{notice}</Text>
-        : null}
-      <HStack spacing={8} padding={{ horizontal: 12, vertical: 8 }}>
-        {SEARCH_KINDS.map(entry =>
-          <Button key={entry.kind} buttonStyle="plain" action={() => {
-            animate(() => kind.setValue(entry.kind))
-            if (keyword.value.trim()) void search(keyword.value, entry.kind, 1)
-          }}>
-            <Text font="subheadline"
-              foregroundStyle={kind.value === entry.kind ? "white" : "primary"}
-              padding={{ horizontal: 14, vertical: 6 }}
-              background={kind.value === entry.kind ? ACCENT : "rgba(255,255,255,0.8)"}
-              clipShape="capsule">
-              {entry.label}
-            </Text>
-          </Button>)}
-      </HStack>
       <ScrollView frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
         <LazyVStack alignment="leading" spacing={14}
-          padding={{ top: 6, leading: 12, trailing: 12, bottom: 40 }}>
+          padding={{ top: 10, leading: 12, trailing: 12, bottom: 40 }}>
           {!searched.value && history.value.length
             ? <VStack alignment="leading" spacing={10}>
                 <Text font="headline">搜索历史</Text>
                 {[0, 4, 8].map(start =>
-                <HStack key={start} spacing={8}>
-                  {history.value.slice(start, start + 4).map(word =>
-                    <Button key={word} buttonStyle="plain" action={() => {
-                      keyword.setValue(word)
-                      void search(word, kind.value, 1)
-                    }}>
-                      <Text font="footnote" padding={{ horizontal: 12, vertical: 6 }}
-                        background="rgba(255,255,255,0.85)" clipShape="capsule">
-                        {word}
-                      </Text>
-                    </Button>)}
-                </HStack>)}
+                  <HStack key={start} spacing={8}>
+                    {history.value.slice(start, start + 4).map(word =>
+                      <Button key={word} buttonStyle="plain" action={() => {
+                        keyword.setValue(word)
+                        void search(word, 1)
+                      }}>
+                        <Text font="footnote" padding={{ horizontal: 12, vertical: 6 }}
+                          background="rgba(255,255,255,0.85)" clipShape="capsule">
+                          {word}
+                        </Text>
+                      </Button>)}
+                  </HStack>)}
               </VStack>
             : null}
           <StateView loading={loading.value} error={error.value}
             empty={searched.value && !items.value.length}
-            onRetry={() => void search(keyword.value, kind.value, 1)} />
+            onRetry={() => void search(keyword.value, 1)} />
           {items.value.length
-            ? <GridRows items={items.value} cols={kind.value === "video" ? 2 : 3}
+            ? <GridRows items={items.value} cols={3}
                 onOpen={item => detailItem.setValue(item)} />
             : null}
-          {items.value.length
-            ? <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }}
-                action={() => void search(keyword.value, kind.value, page.value + 1)}>
-                <Text font="footnote" foregroundStyle={ACCENT} padding={10}>
-                  {loading.value ? "加载中…" : "加载更多"}
-                </Text>
-              </Button>
+          {hasMore
+            ? <Text font="footnote" foregroundStyle="secondaryLabel" padding={10}
+                frame={{ maxWidth: "infinity", alignment: "center" }}
+                onScrollVisibilityChange={{
+                  threshold: 0.1,
+                  onChanged: (visible: boolean) => {
+                    if (visible) void search(keyword.value, page.value + 1)
+                  },
+                }}>
+                {loading.value ? "加载中…" : "加载更多"}
+              </Text>
             : null}
         </LazyVStack>
       </ScrollView>
     </VStack>
-  }
+  </NavigationStack>
+}
 
-
-// 原生分段控件（短切换）
-function Segmented<T extends string>({ value, options, onPick }: {
-  value: T; options: readonly (readonly [T, string])[]; onPick: (v: T) => void
+// ---------- 根界面：四栏 ----------
+function TabPage({ section, active, notice, onSettings }: {
+  section: typeof SECTIONS[number]; active: boolean
+  notice: string; onSettings: () => void
 }) {
-  return <Picker title="" value={value} pickerStyle="segmented"
-    onChanged={(next: T) => { if (next !== value) onPick(next) }}
-    padding={{ horizontal: 16, vertical: 8 }}>
-    {options.map(([v, label]) => <Text key={v} tag={v}>{label}</Text>)}
-  </Picker>
-}
-
-// ---------- 二次元页（漫画/动漫/COS&写真） ----------
-function AcgPage({ active }: { active: boolean }) {
-  const sub = useObservable<"comic" | "anime" | "picture">("comic")
-  return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-    <Segmented value={sub.value}
-      options={[["comic", "漫画"], ["anime", "动漫"], ["picture", "COS&写真"]] as const}
-      onPick={value => animate(() => sub.setValue(value))} />
-    {sub.value === "comic"
-      ? <ChannelPage key="comic" active={active}
-          config={{ kind: "comic", homePath: "/comics/home", cols: 3 }} />
-      : sub.value === "picture"
-        ? <ChannelPage key="picture" active={active}
-            config={{ kind: "picture", homePath: "/pictures/home", cols: 3 }} />
-        : <ChannelPage key="anime" active={active}
-            config={{ kind: "video", homePath: "/videos/home",
-              homeParams: { is_dm: 1 }, cols: 2 }} />}
-  </VStack>
-}
-
-// ---------- 视频页（视频/抖阴切换） ----------
-function VideoPage({ active }: { active: boolean }) {
-  const sub = useObservable<"video" | "douyin">("video")
-  const dyItems = useObservable<Item[]>([])
-  const dyPage = useObservable(1)
-  const dyLoading = useObservable(false)
-  const dyError = useObservable("")
-
-  async function loadDouyin(nextPage = 1, append = false) {
-    if (dyLoading.value) return
-    dyLoading.setValue(true)
-    dyError.setValue("")
-    try {
-      const result = await apiCall("/videos/library-list",
-        { page: nextPage, limit: 20, type: "douyin" })
-      if (result.code !== 200) throw new Error(result.message || "接口返回异常")
-      const list = ((result.data?.list ?? []) as any[])
-        .map(raw => normalizeItem("video", raw))
-      dyItems.setValue(append ? [...dyItems.value, ...list] : list)
-      dyPage.setValue(nextPage)
-    } catch (caught) {
-      dyError.setValue(errorText(caught))
-    } finally {
-      dyLoading.setValue(false)
-    }
-  }
-
-  return <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-    <Segmented value={sub.value}
-      options={[["video", "视频"], ["douyin", "抖阴"]] as const}
-      onPick={value => {
-        animate(() => sub.setValue(value))
-        if (value === "douyin" && !dyItems.value.length) void loadDouyin()
-      }} />
-    {sub.value === "video"
-      ? <ChannelPage key="video" active={active}
-          config={{ kind: "video", homePath: "/videos/home",
-            homeParams: { is_dm: 0 }, cols: 2 }} />
-      : <ScrollView key="douyin" frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
-          <LazyVStack alignment="leading" spacing={14}
-            padding={{ top: 6, leading: 12, trailing: 12, bottom: 110 }}>
-            <StateView loading={dyLoading.value} error={dyError.value}
-              empty={!dyItems.value.length} onRetry={() => void loadDouyin()} />
-            <GridRows items={dyItems.value} cols={2}
-              onOpen={item => openDetailHandler?.(item)} />
-            {dyItems.value.length
-              ? <Button buttonStyle="plain" frame={{ maxWidth: "infinity" }}
-                  action={() => void loadDouyin(dyPage.value + 1, true)}>
-                  <Text font="footnote" foregroundStyle={ACCENT} padding={10}>
-                    {dyLoading.value ? "加载中…" : "加载更多"}
-                  </Text>
-                </Button>
-              : null}
-          </LazyVStack>
-        </ScrollView>}
-  </VStack>
-}
-
-// ---------- 根界面：五栏 ----------
-type RootTab = "acg" | "novel" | "drama" | "video" | "search"
-const ROOT_TABS: { key: RootTab; title: string; icon: string }[] = [
-  { key: "acg", title: "二次元", icon: "book.fill" },
-  { key: "novel", title: "小说", icon: "text.book.closed.fill" },
-  { key: "drama", title: "短剧", icon: "film.fill" },
-  { key: "video", title: "视频", icon: "play.rectangle.fill" },
-  { key: "search", title: "搜索", icon: "magnifyingglass" },
-]
-
-function TabPage({ active, children }: { active: boolean; children: any }) {
+  const dismiss = Navigation.useDismiss()
   const detailItem = useObservable<Item | null>(null)
   useEffect(() => {
     if (active) openDetailHandler = item => detailItem.setValue(item)
@@ -1423,28 +795,47 @@ function TabPage({ active, children }: { active: boolean; children: any }) {
   return <NavigationStack>
     <VStack spacing={0} frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
       background={PINK_BG} navigationContainerBackground={PINK_BG}
-      navigationBarVisibility="hidden"
+      navigationTitle="禁漫短剧"
+      navigationBarTitleDisplayMode="inline"
       navigationDestination={{
         isPresented: detailItem.value != null,
         onChanged: (value: boolean) => { if (!value) detailItem.setValue(null) },
         content: detailItem.value
-          ? <DetailView key={`${detailItem.value.kind}/${detailItem.value.id}`}
-              initial={detailItem.value} />
+          ? <DetailView key={detailItem.value.id} initial={detailItem.value} />
           : <Text>加载中…</Text>,
+      }}
+      toolbar={{
+        cancellationAction: <Button title="退出" action={() => dismiss()} />,
+        primaryAction: <HStack spacing={16}>
+          <Button accessibilityLabel="搜索" buttonStyle="plain" action={() => {
+            void Navigation.present({
+              element: <SearchView />,
+              modalPresentationStyle: "fullScreen",
+            })
+          }}>
+            <Image systemName="magnifyingglass" />
+          </Button>
+          <Button accessibilityLabel="设置" buttonStyle="plain" action={onSettings}>
+            <Image systemName="gearshape" />
+          </Button>
+        </HStack>,
       }}>
-      {children}
+      {notice
+        ? <Text font="caption" foregroundStyle="secondaryLabel"
+            padding={{ horizontal: 12, vertical: 6 }}>{notice}</Text>
+        : null}
+      <SectionPage key={section.id} sectionId={section.id} active={active} />
     </VStack>
   </NavigationStack>
 }
 
 function RootView() {
-  const dismiss = Navigation.useDismiss()
   const selection = useObservable<number>(0)
   const notice = useObservable("")
 
   async function openSettings() {
     const choice = await Dialog.actionSheet({
-      title: "设置 · 版本 1.0.6",
+      title: "设置 · 版本 2.0.0",
       actions: [{ label: "清理图片缓存", destructive: true }],
     })
     if (choice === 0) {
@@ -1454,23 +845,14 @@ function RootView() {
     }
   }
 
-  const pages = [
-    <AcgPage active={selection.value === 0} />,
-    <ChannelPage key="novel" active={selection.value === 1}
-      config={{ kind: "novel", homePath: "/novels/home", cols: 3 }} />,
-    <DramaPage active={selection.value === 2} />,
-    <VideoPage active={selection.value === 3} />,
-    <SearchView notice={notice.value} onSettings={() => void openSettings()}
-      onExit={() => dismiss()} />,
-  ]
   return <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
     <DecryptorHost /><DecryptorHost />
     <TabView selection={selection}>
-      {ROOT_TABS.map((tab, index) =>
-        <NativeTab key={tab.key} title={tab.title} systemImage={tab.icon} value={index}>
-          <TabPage active={selection.value === index}>
-            {pages[index]}
-          </TabPage>
+      {SECTIONS.map((section, index) =>
+        <NativeTab key={section.id} title={section.title}
+          systemImage={section.icon} value={index}>
+          <TabPage section={section} active={selection.value === index}
+            notice={notice.value} onSettings={() => void openSettings()} />
         </NativeTab>)}
     </TabView>
   </ZStack>
@@ -1484,7 +866,7 @@ async function main() {
     })
   } catch {
     await Dialog.alert({
-      title: "禁漫天堂",
+      title: "禁漫短剧",
       message: "脚本界面启动失败，请更新 Scripting 后重试。",
       buttonLabel: "好",
     })

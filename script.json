@@ -1,16 +1,1 @@
-{
-  "color": "#F43F6E",
-  "description": "Preview p3.18mh03.cc comics, novels, short dramas and videos in a flat native layout.",
-  "entry": "index.tsx",
-  "icon": "book.fill",
-  "localizedDescriptions": {
-    "zh": "按原站布局预览二次元、小说、短剧、视频，底部五栏（搜索在最右），不带广告、不带登录。"
-  },
-  "localizedNames": {
-    "en": "18mh03 Preview",
-    "zh": "禁漫天堂"
-  },
-  "name": "禁漫天堂",
-  "runInApp": true,
-  "version": "1.0.6"
-}
+{"color":"#F43F6E","description":"Preview p3.18mh03.cc short dramas in a flat native layout.","entry":"index.tsx","icon":"film.fill","localizedDescriptions":{"zh":"只看短剧：底部四栏为今日热门、最近更新、最多点赞、精彩推荐的完整列表，右上角搜索与设置，不带广告、不带登录。"},"localizedNames":{"en":"Jinman Drama","zh":"禁漫短剧"},"name":"禁漫短剧","runInApp":true,"version":"2.0.0"}

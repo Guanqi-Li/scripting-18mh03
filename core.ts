@@ -164,10 +164,8 @@ export async function apiCall(path: string, params: Record<string, unknown> = {}
   throw lastError instanceof Error ? lastError : new Error("接口请求失败，稍后再试")
 }
 
-// --- 数据归一化 ---
-export type Kind = "comic" | "novel" | "drama" | "video" | "picture"
+// --- 数据归一化（只留短剧） ---
 export type Item = {
-  kind: Kind
   id: string
   title: string
   cover: string
@@ -175,24 +173,7 @@ export type Item = {
   category: string
   status: string
   statusPink: boolean
-  meta: string
   raw: any
-}
-export type Section = {
-  id: string
-  title: string
-  items: Item[]
-  morePath: string
-  moreParams: Record<string, unknown>
-  randPath: string
-  randParams: Record<string, unknown>
-}
-export type Tab = {
-  id: number
-  name: string
-  apiList: string
-  params: Record<string, unknown>
-  showStyle: number
 }
 
 export function thumbUrl(value: unknown): string {
@@ -206,75 +187,19 @@ export function thumbUrl(value: unknown): string {
   return value.startsWith("http") ? value : `https://xi.imkrq.com${value}`
 }
 
-function formatCount(value: unknown): string {
-  const count = Number(value) || 0
-  if (count >= 10000) return `${(count / 10000).toFixed(1)}万`
-  return String(count)
-}
-export function formatDuration(seconds: unknown): string {
-  const total = Number(seconds) || 0
-  if (!total) return ""
-  const minutes = Math.floor(total / 60)
-  const rest = total % 60
-  return `${minutes}:${String(rest).padStart(2, "0")}`
-}
-
-export function normalizeItem(kind: Kind, raw: any): Item {
+export function normalizeItem(raw: any): Item {
   const isEnd = Number(raw.is_end) === 1
   const chapters = Number(raw.chapter_count ?? raw.chapter_total ?? raw.total) || 0
-  let status = ""
-  let statusPink = false
-  if (kind === "comic" || kind === "novel") {
-    status = isEnd ? "已完结" : `连载中${chapters ? ` · 第${chapters}${kind === "comic" ? "话" : "章"}` : ""}`
-    statusPink = !isEnd
-  } else if (kind === "drama") {
-    status = isEnd ? `已完结 · 全${chapters}集` : `更新至第${chapters}集`
-    statusPink = !isEnd
-  }
-  const category = String(raw.category_title ?? raw.tags ?? "").split(",")[0] ?? ""
   const vip = Number(raw.coins) > 0 || Number(raw.is_pay) === 1 ||
     (Array.isArray(raw.pay_types) && raw.pay_types.includes(1))
   return {
-    kind,
     id: String(raw.id),
     title: String(raw.name ?? raw.title ?? ""),
     cover: thumbUrl(raw.thumbnail ?? raw.image ?? raw.cover_thumb ?? raw.thumb ?? raw.cover),
     badge: vip ? "VIP" : "",
-    category,
-    status,
-    statusPink,
-    meta: kind === "video"
-      ? `${formatCount(raw.real_view ?? raw.view_count)}观看`
-      : kind === "picture"
-        ? `${formatCount(raw.favorites)}收藏`
-        : "",
+    category: String(raw.category_title ?? raw.tags ?? raw.tag ?? "").split(",")[0] ?? "",
+    status: isEnd ? `已完结 · 全${chapters}集` : `更新至第${chapters}集`,
+    statusPink: !isEnd,
     raw,
   }
-}
-
-export function normalizeTabs(list: any[]): Tab[] {
-  return (list ?? [])
-    .filter(entry => entry.api_list && entry.params_list)
-    .map(entry => ({
-      id: Number(entry.id),
-      name: String(entry.name),
-      apiList: String(entry.api_list).replace(/^content/, ""),
-      params: entry.params_list as Record<string, unknown>,
-      showStyle: Number(entry.show_style) || 0,
-    }))
-}
-
-export function normalizeSections(kind: Kind, list: any[]): Section[] {
-  return (list ?? [])
-    .filter(entry => Array.isArray(entry.list))
-    .map(entry => ({
-      id: String(entry.id),
-      title: String(entry.title ?? entry.name ?? ""),
-      items: (entry.list as any[]).map(raw => normalizeItem(kind, raw)),
-      morePath: String(entry.more_api ?? "").replace(/^content/, ""),
-      moreParams: (entry.api_params ?? {}) as Record<string, unknown>,
-      randPath: String(entry.rand_api ?? "").replace(/^content/, ""),
-      randParams: (entry.rand_params ?? {}) as Record<string, unknown>,
-    }))
-    .filter(section => section.title && section.items.length)
 }
